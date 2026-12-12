@@ -1,0 +1,420 @@
+package com.example.viewmodel
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.util.Log
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AcceptedRideDoc
+import com.example.data.AppPreferencesRepository
+import com.example.data.AzviRepository
+import com.example.data.LocalAppSettings
+import com.example.data.ReferralRecordDoc
+import com.example.data.SupabaseBridge
+import com.example.data.UserAccountDoc
+import com.example.data.onGoogleSignInClicked
+import com.example.data.signOutUser
+import com.example.domain.AcceptSpeed
+import com.example.domain.AppLanguage
+import com.example.domain.DebugOfferLogEntry
+import com.example.domain.LocationFilterConfig
+import com.example.domain.ParsedRideOffer
+import com.example.domain.PlanTier
+import com.example.domain.RideFilterConfig
+import com.example.domain.RideOfferEvaluator
+import com.example.domain.RideOfferParser
+import com.example.domain.RidePlatform
+import com.example.domain.TeachAcceptPoint
+import com.example.service.AzviOverlayService
+import com.example.service.PermissionSnapshot
+import com.example.service.PermissionStatusHelper
+import com.example.service.RideControlCoordinator
+import com.example.ui.theme.ThemeMode
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+class AppSettingsViewModel(
+    private val prefsRepo: AppPreferencesRepository
+) : ViewModel() {
+
+    val settings: StateFlow<LocalAppSettings> = prefsRepo.settingsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = LocalAppSettings()
+        )
+
+    private val _permissions = MutableStateFlow(PermissionSnapshot())
+    val permissions: StateFlow<PermissionSnapshot> = _permissions.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            prefsRepo.settingsFlow.collect { local ->
+                RideControlCoordinator.currentRideFilter = local.rideFilterConfig
+                RideControlCoordinator.currentTeachPoints = local.teachAcceptPoints
+                RideControlCoordinator.currentAcceptSpeed = local.acceptSpeed
+                RideControlCoordinator.currentSafeMode = local.safeModeEnabled
+                RideControlCoordinator.updateWidgetIdleAlphaPercent(local.widgetIdleAlphaPercent)
+                RideControlCoordinator.updateHelperRunning(local.azviHelperConfigured)
+            }
+        }
+        viewModelScope.launch {
+            RideControlCoordinator.debugLogEvents.collect { entry ->
+                prefsRepo.appendDebugOfferLog(entry)
+            }
+        }
+    }
+
+    fun refreshPermissions(context: Context) {
+        val snap = PermissionStatusHelper.inspect(context)
+        _permissions.value = snap
+        RideControlCoordinator.updateAccessibilityConnected(snap.accessibilityEnabled)
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        viewModelScope.launch { prefsRepo.setLanguage(language) }
+    }
+
+    fun completeOnboarding() {
+        viewModelScope.launch { prefsRepo.setOnboardingCompleted(true) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    }
+
+    fun setAcceptSpeed(speed: AcceptSpeed) {
+        viewModelScope.launch { prefsRepo.setAcceptSpeed(speed) }
+    }
+
+    fun setSafeMode(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setSafeModeEnabled(enabled) }
+    }
+
+    fun setShowFloatingWidget(show: Boolean, context: Context) {
+        viewModelScope.launch {
+            prefsRepo.setShowFloatingWidget(show)
+            if (!show) {
+                context.stopService(Intent(context, AzviOverlayService::class.java))
+            } else if (RideControlCoordinator.monitoringRunning.value) {
+                startOverlayService(context)
+            }
+        }
+    }
+
+    fun setWidgetIdleAlpha(percent: Int) {
+        viewModelScope.launch { prefsRepo.setWidgetIdleAlphaPercent(percent) }
+    }
+
+    fun setVoiceAssistant(enabled: Boolean, readoutFare: Boolean) {
+        viewModelScope.launch { prefsRepo.setVoiceAssistant(enabled, readoutFare) }
+    }
+
+    fun setHideDebuggingFromBanking(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setHideDebuggingFromBankingApps(enabled) }
+    }
+
+    fun setHelperConfigured(configured: Boolean) {
+        viewModelScope.launch { prefsRepo.setAzviHelperConfigured(configured) }
+    }
+
+    fun saveRideFilter(config: RideFilterConfig) {
+        viewModelScope.launch { prefsRepo.saveRideFilterConfig(config) }
+    }
+
+    fun saveTeachAcceptPoint(point: TeachAcceptPoint) {
+        viewModelScope.launch { prefsRepo.saveTeachAcceptPoint(point) }
+    }
+
+    fun clearDebugOfferLog() {
+        viewModelScope.launch { prefsRepo.clearDebugOfferLog() }
+    }
+
+    fun startOverlayService(context: Context) {
+        val intent = Intent(context, AzviOverlayService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+    }
+
+    fun stopOverlayService(context: Context) {
+        context.stopService(Intent(context, AzviOverlayService::class.java))
+    }
+
+    fun signInWithGoogle(
+        context: Context,
+        onError: (String) -> Unit,
+        onCancelled: () -> Unit = {},
+        onSuccess: () -> Unit = {}
+    ) {
+        val cm = CredentialManager.create(context)
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = cm,
+            onAuthSuccess = onSuccess,
+            onAuthError = onError,
+            scope = viewModelScope,
+            onAuthCancelled = onCancelled
+        )
+    }
+
+    fun signOut(context: Context) {
+        RideControlCoordinator.updateMonitoringRunning(false)
+        stopOverlayService(context)
+        val cm = CredentialManager.create(context)
+        signOutUser(cm, viewModelScope)
+    }
+}
+
+class DriverSessionViewModel(
+    private val repository: AzviRepository,
+    private val prefsRepo: AppPreferencesRepository,
+    private val supabaseBridge: SupabaseBridge,
+    private val currentUserId: String
+) : ViewModel() {
+
+    val userAccount: StateFlow<UiState<UserAccountDoc?>> = repository.observeUserAccount(currentUserId)
+        .map<UserAccountDoc?, UiState<UserAccountDoc?>> { account ->
+            if (account != null && account.shortId.isNotBlank()) {
+                prefsRepo.setCachedShortUserId(account.shortId)
+            }
+            UiState.Success(account)
+        }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing user account", rootError)
+            emit(UiState.Error(rootError.message ?: "Failed to load account"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val acceptedRides: StateFlow<UiState<List<AcceptedRideDoc>>> = repository.observeAcceptedRides(currentUserId)
+        .map<List<AcceptedRideDoc>, UiState<List<AcceptedRideDoc>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing rides", rootError)
+            emit(UiState.Error(rootError.message ?: "Failed to load history"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val referrals: StateFlow<UiState<List<ReferralRecordDoc>>> = repository.observeReferrals(currentUserId)
+        .map<List<ReferralRecordDoc>, UiState<List<ReferralRecordDoc>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing referrals", rootError)
+            emit(UiState.Error(rootError.message ?: "Failed to load referrals"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val locationFilter: StateFlow<LocationFilterConfig> = repository.observeLocationFilter(currentUserId)
+        .map { config ->
+            RideControlCoordinator.currentLocationFilter = config
+            config
+        }
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing location filter", error)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = LocationFilterConfig()
+        )
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    fun clearBanner() {
+        _statusBanner.value = null
+    }
+
+    fun initializeAccountProfile(
+        email: String,
+        mobile: String?,
+        referredByCode: String?,
+        deviceId: String
+    ) {
+        viewModelScope.launch {
+            val result = repository.ensureUserAccount(
+                userId = currentUserId,
+                email = email,
+                mobile = mobile,
+                referredByCode = referredByCode
+            )
+            result.onSuccess { account ->
+                prefsRepo.setCachedShortUserId(account.shortId)
+                // Also run Supabase RPC pipeline (app_hello -> set_profile -> apply_referral) if configured
+                supabaseBridge.syncSignedInDriver(
+                    accessToken = "",
+                    authUid = currentUserId,
+                    email = email,
+                    mobile = mobile,
+                    deviceId = deviceId,
+                    referralCodeToApply = referredByCode
+                )
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Failed to initialize driver profile"
+            }
+        }
+    }
+
+    fun toggleMonitoring(
+        enabled: Boolean,
+        account: UserAccountDoc?,
+        currentFilter: RideFilterConfig,
+        showFloatingWidget: Boolean,
+        context: Context
+    ) {
+        if (enabled && account != null && !account.hasUsableAccess) {
+            _statusBanner.value = "Free rides used up (7/7). Choose a plan on Recharge to turn monitoring on."
+            RideControlCoordinator.updateMonitoringRunning(false)
+            return
+        }
+        if (enabled && account != null) {
+            val tier = PlanTier.fromId(account.planTier)
+            val dailyLimit = tier.dailyRideLimit
+            if (account.planActive && dailyLimit != null && account.dailyAcceptedCount >= dailyLimit) {
+                _statusBanner.value = "Daily Normal plan limit ($dailyLimit rides/day) reached. Upgrade to Premium for unlimited."
+                RideControlCoordinator.updateMonitoringRunning(false)
+                return
+            }
+        }
+
+        viewModelScope.launch {
+            val updated = currentFilter.copy(monitoringEnabled = enabled)
+            prefsRepo.saveRideFilterConfig(updated)
+            RideControlCoordinator.updateMonitoringRunning(enabled)
+            repository.setMonitoringEnabled(currentUserId, enabled)
+
+            val serviceIntent = Intent(context, AzviOverlayService::class.java)
+            if (enabled && showFloatingWidget) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(serviceIntent)
+                } else {
+                    context.startService(serviceIntent)
+                }
+            } else {
+                context.stopService(serviceIntent)
+            }
+        }
+    }
+
+    fun saveLocationFilter(config: LocationFilterConfig) {
+        viewModelScope.launch {
+            RideControlCoordinator.currentLocationFilter = config
+            val result = repository.saveLocationFilter(currentUserId, config)
+            result.onSuccess {
+                _statusBanner.value = "Location filter saved (${config.city.ifBlank { "All cities" }})"
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Failed to save location filter"
+            }
+        }
+    }
+
+    fun applyReferralCode(currentCode: String, friendCode: String) {
+        viewModelScope.launch {
+            val res = repository.applyFriendReferralCode(currentUserId, currentCode, friendCode)
+            res.onSuccess {
+                _statusBanner.value = "Referral code applied! 3 bonus rides will be credited once verified."
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Could not apply referral code"
+            }
+        }
+    }
+
+    fun evaluateRideCardSample(
+        rawText: String,
+        platform: RidePlatform,
+        filter: RideFilterConfig,
+        locFilter: LocationFilterConfig
+    ): String {
+        val parsed = RideOfferParser.parseOffer(rawText, platform)
+            ?: return "Could not read fare from offer text."
+        val eval = RideOfferEvaluator.evaluate(parsed, filter, locFilter)
+        val entry = DebugOfferLogEntry(
+            id = "${parsed.offerId}_${System.currentTimeMillis()}",
+            timestampMillis = System.currentTimeMillis(),
+            platform = platform,
+            summary = "${parsed.rideType} · Base Rs ${parsed.baseFareRupees.toInt()}" +
+                (if (parsed.addOnFareRupees > 0) " (+Rs ${parsed.addOnFareRupees.toInt()} add-on)" else "") +
+                " · ${parsed.tripKm} km",
+            baseFareRupees = parsed.baseFareRupees,
+            addOnFareRupees = parsed.addOnFareRupees,
+            effectiveFareRupees = parsed.effectiveFareRupees,
+            rsPerKm = parsed.rsPerKm,
+            matched = eval.matches,
+            reason = eval.reason
+        )
+        viewModelScope.launch {
+            prefsRepo.appendDebugOfferLog(entry)
+        }
+        if (eval.matches) {
+            RideControlCoordinator.publishMatchingOfferForDriverConfirmation(parsed)
+        }
+        return eval.reason
+    }
+
+    fun confirmAndAcceptPendingOffer(account: UserAccountDoc?) {
+        val confirmed = RideControlCoordinator.confirmPendingOffer() ?: return
+        if (account == null) return
+        viewModelScope.launch {
+            val res = repository.recordConfirmedAcceptedRide(currentUserId, account, confirmed)
+            prefsRepo.markOfferIdSeen(confirmed.offerId)
+            res.onSuccess {
+                _statusBanner.value = "Accepted ${confirmed.platform.displayName} Rs ${confirmed.baseFareRupees.toInt()} (logged to History)"
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Failed to record accepted ride"
+            }
+        }
+    }
+
+    fun dismissPendingOffer() {
+        RideControlCoordinator.dismissPendingOffer()
+    }
+
+    private companion object {
+        const val TAG = "DriverSessionVM"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+    }
+}

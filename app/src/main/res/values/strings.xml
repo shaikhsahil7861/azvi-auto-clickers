@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Azvi Auto Clicker</string>
+    <string name="accessibility_service_description">Reads incoming ride offer details on supported ride apps and shows a confirmation prompt before performing any driver-confirmed tap. Never taps Accept automatically.</string>
+</resources>

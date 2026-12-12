@@ -1,0 +1,205 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPlanTier(tier) {
+      return tier in [
+        'FREE',
+        'NORMAL_DAY',
+        'NORMAL_WEEK',
+        'NORMAL_MONTH',
+        'PREMIUM_DAY',
+        'PREMIUM_WEEK',
+        'PREMIUM_MONTH'
+      ];
+    }
+
+    function isValidPlatform(platform) {
+      return platform in ['RAPIDO', 'OLA', 'UBER', 'BHARAT_TAXI', 'PORTER', 'INDRIVE'];
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.shortId is string && data.shortId.size() >= 4 && data.shortId.size() <= 24 &&
+        data.email is string && data.email.size() <= 160 &&
+        (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 20)) &&
+        data.planTier is string && isValidPlanTier(data.planTier) &&
+        data.planActive is bool &&
+        (!('planExpiresAt' in data) || data.planExpiresAt is timestamp) &&
+        data.freeRidesUsed is int && data.freeRidesUsed >= 0 && data.freeRidesUsed <= 7 &&
+        data.bonusRidesAvailable is int && data.bonusRidesAvailable >= 0 && data.bonusRidesAvailable <= 1000 &&
+        data.bonusRidesUsed is int && data.bonusRidesUsed >= 0 && data.bonusRidesUsed <= data.bonusRidesAvailable &&
+        data.dailyAcceptedCount is int && data.dailyAcceptedCount >= 0 && data.dailyAcceptedCount <= 500 &&
+        data.dailyAcceptedDate is string && data.dailyAcceptedDate.size() <= 16 &&
+        data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 24 &&
+        (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 24)) &&
+        data.monitoringEnabled is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidReferralRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.friendCode is string && data.friendCode.size() >= 4 && data.friendCode.size() <= 24 &&
+        data.friendLabel is string && data.friendLabel.size() >= 1 && data.friendLabel.size() <= 60 &&
+        data.bonusRides is int && data.bonusRides == 3 &&
+        data.status is string && data.status in ['PENDING', 'CREDITED'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAcceptedRide(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.offerId is string && data.offerId.size() >= 1 && data.offerId.size() <= 128 &&
+        data.platform is string && isValidPlatform(data.platform) &&
+        data.rideType is string && data.rideType.size() >= 1 && data.rideType.size() <= 40 &&
+        data.baseFareRupees is number && data.baseFareRupees >= 0 && data.baseFareRupees <= 100000 &&
+        data.addOnFareRupees is number && data.addOnFareRupees >= 0 && data.addOnFareRupees <= 50000 &&
+        data.effectiveFareRupees is number && data.effectiveFareRupees >= data.baseFareRupees && data.effectiveFareRupees <= 150000 &&
+        data.pickupKm is number && data.pickupKm >= 0 && data.pickupKm <= 500 &&
+        data.tripKm is number && data.tripKm >= 0 && data.tripKm <= 2000 &&
+        data.rsPerKm is number && data.rsPerKm >= 0 && data.rsPerKm <= 10000 &&
+        data.rsPerHour is number && data.rsPerHour >= 0 && data.rsPerHour <= 100000 &&
+        data.pickupArea is string && data.pickupArea.size() <= 120 &&
+        data.dropArea is string && data.dropArea.size() <= 120 &&
+        data.confirmedAt is timestamp && data.confirmedAt <= request.time &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidLocationFilter(data) {
+      return data.enabled is bool &&
+        data.city is string && data.city.size() <= 80 &&
+        data.preferredAreas is list && data.preferredAreas.size() <= 50 &&
+        (data.preferredAreas.size() == 0 || data.preferredAreas[0] is string) &&
+        data.blockedAreas is list && data.blockedAreas.size() <= 50 &&
+        (data.blockedAreas.size() == 0 || data.blockedAreas[0] is string) &&
+        data.customAreas is list && data.customAreas.size() <= 20 &&
+        data.towardsDirection is string && data.towardsDirection.size() <= 80 &&
+        data.towardsMaxKm is number && data.towardsMaxKm >= 0 && data.towardsMaxKm <= 500 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'shortId', 'email', 'planTier', 'planActive',
+          'freeRidesUsed', 'bonusRidesAvailable', 'bonusRidesUsed',
+          'dailyAcceptedCount', 'dailyAcceptedDate', 'referralCode',
+          'monitoringEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'shortId', 'email', 'mobile', 'planTier', 'planActive',
+          'freeRidesUsed', 'bonusRidesAvailable', 'bonusRidesUsed',
+          'dailyAcceptedCount', 'dailyAcceptedDate', 'referralCode',
+          'referredByCode', 'monitoringEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().planTier == 'FREE' &&
+        incoming().planActive == false &&
+        incoming().freeRidesUsed == 0 &&
+        incoming().bonusRidesAvailable == 0 &&
+        incoming().bonusRidesUsed == 0 &&
+        incoming().dailyAcceptedCount == 0 &&
+        isValidUserAccount(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().shortId == existing().shortId &&
+        incoming().referralCode == existing().referralCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().planTier == existing().planTier &&
+        incoming().planActive == existing().planActive &&
+        (!('planExpiresAt' in existing()) || incoming().planExpiresAt == existing().planExpiresAt) &&
+        incoming().bonusRidesAvailable == existing().bonusRidesAvailable &&
+        incoming().freeRidesUsed >= existing().freeRidesUsed &&
+        incoming().freeRidesUsed <= existing().freeRidesUsed + 1 &&
+        incoming().bonusRidesUsed >= existing().bonusRidesUsed &&
+        incoming().bonusRidesUsed <= existing().bonusRidesUsed + 1 &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'mobile', 'monitoringEnabled', 'freeRidesUsed',
+          'bonusRidesUsed', 'dailyAcceptedCount', 'dailyAcceptedDate',
+          'referredByCode', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /referrals/{referralId} {
+        allow get: if isOwner(userId) && isValidId(referralId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(referralId) &&
+          incoming().keys().hasAll(['userId', 'friendCode', 'friendLabel', 'bonusRides', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'friendCode', 'friendLabel', 'bonusRides', 'status', 'createdAt', 'updatedAt']) &&
+          isValidReferralRecord(incoming(), userId);
+        allow update, delete: if false;
+      }
+
+      match /rides/{rideId} {
+        allow get: if isOwner(userId) && isValidId(rideId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(rideId) &&
+          incoming().keys().hasAll([
+            'userId', 'offerId', 'platform', 'rideType',
+            'baseFareRupees', 'addOnFareRupees', 'effectiveFareRupees',
+            'pickupKm', 'tripKm', 'rsPerKm', 'rsPerHour',
+            'pickupArea', 'dropArea', 'confirmedAt', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'offerId', 'platform', 'rideType',
+            'baseFareRupees', 'addOnFareRupees', 'effectiveFareRupees',
+            'pickupKm', 'tripKm', 'rsPerKm', 'rsPerHour',
+            'pickupArea', 'dropArea', 'confirmedAt', 'createdAt'
+          ]) &&
+          isValidAcceptedRide(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(rideId);
+      }
+
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && settingId == 'location_filter';
+        allow list: if false;
+        allow create, update: if isOwner(userId) &&
+          settingId == 'location_filter' &&
+          incoming().keys().hasAll([
+            'enabled', 'city', 'preferredAreas', 'blockedAreas',
+            'customAreas', 'towardsDirection', 'towardsMaxKm', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'enabled', 'city', 'preferredAreas', 'blockedAreas',
+            'customAreas', 'towardsDirection', 'towardsMaxKm', 'updatedAt'
+          ]) &&
+          isValidLocationFilter(incoming());
+        allow delete: if false;
+      }
+    }
+  }
+}

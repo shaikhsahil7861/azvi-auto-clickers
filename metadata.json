@@ -1,0 +1,6 @@
+{
+  "name": "Azvi Auto Clicker",
+  "description": "Driver ride-assistance app for Rapido, Ola, Uber, Bharat Taxi, Porter, and inDrive with confirmation-only ride matching, add-on fare evaluation, location filtering, and multilingual support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
