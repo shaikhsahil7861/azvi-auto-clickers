@@ -24,7 +24,12 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep SHA1
-      - name: Build
+      - name: Write .env from secrets
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          printf 'SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n' "$SUPABASE_URL" "$SUPABASE_ANON_KEY" > .env
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug --stacktrace
