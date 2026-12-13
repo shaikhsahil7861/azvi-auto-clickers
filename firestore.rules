@@ -46,6 +46,8 @@ service cloud.firestore {
         data.shortId is string && data.shortId.size() >= 4 && data.shortId.size() <= 24 &&
         data.email is string && data.email.size() <= 160 &&
         (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 20)) &&
+        (!('name' in data) || (data.name is string && data.name.size() <= 160)) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 100)) &&
         data.planTier is string && isValidPlanTier(data.planTier) &&
         data.planActive is bool &&
         (!('planExpiresAt' in data) || data.planExpiresAt is timestamp) &&
@@ -115,7 +117,7 @@ service cloud.firestore {
           'monitoringEnabled', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'userId', 'shortId', 'email', 'mobile', 'planTier', 'planActive',
+          'userId', 'shortId', 'email', 'mobile', 'name', 'city', 'planTier', 'planActive',
           'freeRidesUsed', 'bonusRidesAvailable', 'bonusRidesUsed',
           'dailyAcceptedCount', 'dailyAcceptedDate', 'referralCode',
           'referredByCode', 'monitoringEnabled', 'createdAt', 'updatedAt'
@@ -144,7 +146,7 @@ service cloud.firestore {
         incoming().bonusRidesUsed >= existing().bonusRidesUsed &&
         incoming().bonusRidesUsed <= existing().bonusRidesUsed + 1 &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'email', 'mobile', 'monitoringEnabled', 'freeRidesUsed',
+          'email', 'mobile', 'name', 'city', 'monitoringEnabled', 'freeRidesUsed',
           'bonusRidesUsed', 'dailyAcceptedCount', 'dailyAcceptedDate',
           'referredByCode', 'updatedAt'
         ]);
