@@ -110,6 +110,12 @@ fun HomeScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Text(
+                        text = strings.alertTagline,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
                 StatusPill(
                     text = if (monitoringRunning) strings.runningChip else strings.pausedChip,
@@ -187,7 +193,7 @@ fun HomeScreen(
                     }
                     Text(
                         text = if (monitoringRunning) {
-                            "Confirmation-only: matching offers prompt 1-Tap Confirm."
+                            "Matching offers raise a full-screen alert. CONFIRM opens the ride app — you tap Accept yourself."
                         } else {
                             "Turn on to watch selected ride apps using your rules."
                         },

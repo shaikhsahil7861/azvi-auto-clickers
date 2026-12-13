@@ -19,7 +19,7 @@ enum class RidePlatform(
     OLA(
         id = "OLA",
         displayName = "Ola",
-        packageNames = listOf("com.olacabs.customer", "com.olacabs.oladriver"),
+        packageNames = listOf("com.olacabs.oladriver", "com.olacabs.customer"),
         defaultEnabledOnFreshInstall = false,
         supportedRideTypes = listOf("Auto", "Bike", "Mini", "Prime", "Sedan", "SUV")
     ),
@@ -40,7 +40,7 @@ enum class RidePlatform(
     PORTER(
         id = "PORTER",
         displayName = "Porter",
-        packageNames = listOf("com.porter.android", "in.theporter.android.driverapp"),
+        packageNames = listOf("in.theporter.android.driverapp", "com.porter.android"),
         defaultEnabledOnFreshInstall = false,
         supportedRideTypes = listOf("2-Wheeler", "3-Wheeler", "Mini Truck")
     ),
@@ -123,13 +123,6 @@ data class RideFilterConfig(
         RidePlatform.PORTER to setOf("3-Wheeler"),
         RidePlatform.INDRIVE to setOf("Auto")
     )
-)
-
-data class TeachAcceptPoint(
-    val platform: RidePlatform,
-    val xPercent: Float = 50f,
-    val yPercent: Float = 86f,
-    val isConfigured: Boolean = false
 )
 
 data class ParsedRideOffer(

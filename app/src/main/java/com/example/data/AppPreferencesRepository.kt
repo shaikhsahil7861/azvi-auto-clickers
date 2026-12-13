@@ -14,7 +14,6 @@ import com.example.domain.AppLanguage
 import com.example.domain.DebugOfferLogEntry
 import com.example.domain.RideFilterConfig
 import com.example.domain.RidePlatform
-import com.example.domain.TeachAcceptPoint
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -35,9 +34,10 @@ data class LocalAppSettings(
     val azviHelperConfigured: Boolean = false,
     val cachedShortUserId: String = "",
     val rideFilterConfig: RideFilterConfig = RideFilterConfig(),
-    val teachAcceptPoints: Map<RidePlatform, TeachAcceptPoint> = RidePlatform.entries.associateWith {
-        TeachAcceptPoint(platform = it)
-    },
+    // Alert + Driver Confirm mode toggles (Settings): loud alarm sound
+    // and strong vibration, both ON by default.
+    val alertSoundEnabled: Boolean = true,
+    val alertVibrationEnabled: Boolean = true,
     val seenOfferIds: Set<String> = emptySet(),
     val debugOfferLog: List<DebugOfferLogEntry> = emptyList()
 )
@@ -68,7 +68,8 @@ class AppPreferencesRepository(private val context: Context) {
         val MIN_RS_PER_HOUR = doublePreferencesKey("min_rs_per_hour")
         val ZONE_FILTER_ENABLED = booleanPreferencesKey("zone_filter_enabled")
         val ALLOWED_RIDE_TYPES_JSON = stringPreferencesKey("allowed_ride_types_json")
-        val TEACH_POINTS_JSON = stringPreferencesKey("teach_points_json")
+        val ALERT_SOUND_ENABLED = booleanPreferencesKey("alert_sound_enabled")
+        val ALERT_VIBRATION_ENABLED = booleanPreferencesKey("alert_vibration_enabled")
         val SEEN_OFFER_IDS = stringSetPreferencesKey("seen_offer_ids")
         val DEBUG_OFFER_LOG_JSON = stringPreferencesKey("debug_offer_log_json")
     }
@@ -109,7 +110,8 @@ class AppPreferencesRepository(private val context: Context) {
             azviHelperConfigured = prefs[Keys.HELPER_CONFIGURED] ?: false,
             cachedShortUserId = prefs[Keys.CACHED_SHORT_UID] ?: "",
             rideFilterConfig = rideFilter,
-            teachAcceptPoints = decodeTeachPoints(prefs[Keys.TEACH_POINTS_JSON]),
+            alertSoundEnabled = prefs[Keys.ALERT_SOUND_ENABLED] ?: true,
+            alertVibrationEnabled = prefs[Keys.ALERT_VIBRATION_ENABLED] ?: true,
             seenOfferIds = prefs[Keys.SEEN_OFFER_IDS] ?: emptySet(),
             debugOfferLog = decodeDebugLog(prefs[Keys.DEBUG_OFFER_LOG_JSON])
         )
@@ -171,12 +173,12 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveTeachAcceptPoint(point: TeachAcceptPoint) {
-        context.azviDataStore.edit { prefs ->
-            val current = decodeTeachPoints(prefs[Keys.TEACH_POINTS_JSON]).toMutableMap()
-            current[point.platform] = point
-            prefs[Keys.TEACH_POINTS_JSON] = encodeTeachPoints(current)
-        }
+    suspend fun setAlertSoundEnabled(enabled: Boolean) {
+        context.azviDataStore.edit { it[Keys.ALERT_SOUND_ENABLED] = enabled }
+    }
+
+    suspend fun setAlertVibrationEnabled(enabled: Boolean) {
+        context.azviDataStore.edit { it[Keys.ALERT_VIBRATION_ENABLED] = enabled }
     }
 
     suspend fun markOfferIdSeen(offerId: String) {
@@ -225,42 +227,6 @@ class AppPreferencesRepository(private val context: Context) {
                         set.add(arr.getString(i))
                     }
                     result[platform] = set
-                }
-            }
-            result
-        }.getOrDefault(defaults)
-    }
-
-    private fun encodeTeachPoints(map: Map<RidePlatform, TeachAcceptPoint>): String {
-        val json = JSONObject()
-        map.forEach { (platform, point) ->
-            json.put(
-                platform.id,
-                JSONObject().apply {
-                    put("x", point.xPercent.toDouble())
-                    put("y", point.yPercent.toDouble())
-                    put("configured", point.isConfigured)
-                }
-            )
-        }
-        return json.toString()
-    }
-
-    private fun decodeTeachPoints(raw: String?): Map<RidePlatform, TeachAcceptPoint> {
-        val defaults = RidePlatform.entries.associateWith { TeachAcceptPoint(platform = it) }
-        if (raw.isNullOrBlank()) return defaults
-        return runCatching {
-            val json = JSONObject(raw)
-            val result = defaults.toMutableMap()
-            RidePlatform.entries.forEach { platform ->
-                if (json.has(platform.id)) {
-                    val obj = json.getJSONObject(platform.id)
-                    result[platform] = TeachAcceptPoint(
-                        platform = platform,
-                        xPercent = obj.optDouble("x", 50.0).toFloat(),
-                        yPercent = obj.optDouble("y", 86.0).toFloat(),
-                        isConfigured = obj.optBoolean("configured", false)
-                    )
                 }
             }
             result

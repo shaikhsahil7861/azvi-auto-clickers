@@ -201,9 +201,11 @@ class AzviRepository(
     }
 
     /**
-     * Records a ride ONLY after the driver confirmed it (1-tap Confirm on
-     * the alert). Missed offers are never recorded, so History shows
-     * Rapido-confirmed rides only. Each offer id counts once.
+     * Records a ride ONLY after the accepted-trip screen is detected in
+     * the ride app following the driver's own Accept tap (Alert + Driver
+     * Confirm mode). Missed/skipped/expired offers are never recorded,
+     * so History shows actually-accepted rides only. Each offer id
+     * counts once.
      *
      * Note: PostgREST has no multi-table transaction here — the ride insert
      * and the user-counter patch are two sequential calls. If the second

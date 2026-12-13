@@ -10,7 +10,11 @@ import com.example.domain.isValidUtr
 import com.example.domain.parseIsoMillis
 import com.example.domain.planLabel
 import com.example.domain.rulesSummary
+import com.example.domain.ACCEPTED_DETECTION_WINDOW_MS
 import com.example.domain.PROMPT_DISMISS_COOLDOWN_MS
+import com.example.domain.isAcceptedTripScreen
+import com.example.domain.isAwaitingAcceptanceExpired
+import com.example.domain.shouldRecordAcceptedRide
 import com.example.domain.PROMPT_TIMEOUT_MS
 import com.example.domain.isPromptTimedOut
 import com.example.domain.scannerAmountText
@@ -180,7 +184,7 @@ class UiLogicTests {
         assertEquals(0, payment.amountRupees)
     }
 
-    // --- Confirm-prompt gating (confirmation-only, instant prompt) ---
+    // --- Alert gating (Alert + Driver Confirm, instant alert) ---
 
     @Test
     fun `matching offer publishes instantly when nothing is pending`() {
@@ -312,5 +316,88 @@ class UiLogicTests {
                 nowMs = 10_001L
             )
         )
+    }
+
+    // --- Accepted-state detection (History only after driver's own tap) ---
+
+    @Test
+    fun `accepted trip screen detected from post-acceptance markers`() {
+        assertTrue(isAcceptedTripScreen("Navigate to pickup\nCall customer\nStart trip"))
+        assertTrue(isAcceptedTripScreen("Ride accepted\nEnter OTP to start"))
+        assertTrue(isAcceptedTripScreen("Heading to pickup\nArrived at pickup"))
+    }
+
+    @Test
+    fun `offer screen is never an accepted trip screen`() {
+        // Incoming offer card: fare + Accept/Decline buttons, no markers.
+        assertFalse(isAcceptedTripScreen("Auto\nRs 120\nPickup 0.8 km\nAccept\nDecline"))
+        // Even if a marker-like phrase appears, a live Accept button
+        // means the offer is still unaccepted.
+        assertFalse(isAcceptedTripScreen("Call customer\nAccept\nSkip"))
+        assertFalse(isAcceptedTripScreen(""))
+        assertFalse(isAcceptedTripScreen("You are online\nWaiting for rides"))
+    }
+
+    @Test
+    fun `ride recorded only for confirmed offer inside window once`() {
+        val confirmedAt = 100_000L
+        // Happy path: same platform, inside window, not yet recorded.
+        assertTrue(
+            shouldRecordAcceptedRide(
+                awaitingOfferId = "offer-1",
+                awaitingPlatform = RidePlatform.RAPIDO,
+                detectedPlatform = RidePlatform.RAPIDO,
+                confirmedAtMs = confirmedAt,
+                nowMs = confirmedAt + 5_000L,
+                alreadyRecordedOfferIds = emptySet()
+            )
+        )
+        // No CONFIRM tapped on the Azvi alert: nothing awaiting, no record.
+        assertFalse(
+            shouldRecordAcceptedRide(
+                awaitingOfferId = null,
+                awaitingPlatform = null,
+                detectedPlatform = RidePlatform.RAPIDO,
+                confirmedAtMs = 0L,
+                nowMs = confirmedAt,
+                alreadyRecordedOfferIds = emptySet()
+            )
+        )
+        // Accepted screen on a different platform never records this offer.
+        assertFalse(
+            shouldRecordAcceptedRide(
+                awaitingOfferId = "offer-1",
+                awaitingPlatform = RidePlatform.RAPIDO,
+                detectedPlatform = RidePlatform.OLA,
+                confirmedAtMs = confirmedAt,
+                nowMs = confirmedAt + 5_000L,
+                alreadyRecordedOfferIds = emptySet()
+            )
+        )
+        // Outside the detection window: stale watch, no record.
+        assertFalse(
+            shouldRecordAcceptedRide(
+                awaitingOfferId = "offer-1",
+                awaitingPlatform = RidePlatform.RAPIDO,
+                detectedPlatform = RidePlatform.RAPIDO,
+                confirmedAtMs = confirmedAt,
+                nowMs = confirmedAt + ACCEPTED_DETECTION_WINDOW_MS + 1,
+                alreadyRecordedOfferIds = emptySet()
+            )
+        )
+        // Same accepted screen re-read later: dedupe, never double-count.
+        assertFalse(
+            shouldRecordAcceptedRide(
+                awaitingOfferId = "offer-1",
+                awaitingPlatform = RidePlatform.RAPIDO,
+                detectedPlatform = RidePlatform.RAPIDO,
+                confirmedAtMs = confirmedAt,
+                nowMs = confirmedAt + 5_000L,
+                alreadyRecordedOfferIds = setOf("offer-1")
+            )
+        )
+        assertFalse(isAwaitingAcceptanceExpired(confirmedAt, confirmedAt + ACCEPTED_DETECTION_WINDOW_MS))
+        assertTrue(isAwaitingAcceptanceExpired(confirmedAt, confirmedAt + ACCEPTED_DETECTION_WINDOW_MS + 1))
+        assertFalse(isAwaitingAcceptanceExpired(0L, confirmedAt))
     }
 }

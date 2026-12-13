@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <!-- Strong vibration + wake screen for the driver-confirm ride alert -->
+    <!-- Strong vibration + wake screen for the full-screen ride alert -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -22,6 +22,8 @@
         <package android:name="com.olacabs.oladriver" />
         <package android:name="com.ubercab.driver" />
         <package android:name="sinet.startup.inDriver" />
+        <package android:name="com.bharattaxi.driver" />
+        <package android:name="in.theporter.android.driverapp" />
         <package android:name="com.porter.android" />
         <package android:name="com.whatsapp" />
         <package android:name="org.telegram.messenger" />

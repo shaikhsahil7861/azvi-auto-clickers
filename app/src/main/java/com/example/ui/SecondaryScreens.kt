@@ -4,11 +4,8 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,25 +25,20 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -55,106 +47,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.BuildConfig
 import com.example.domain.DebugOfferLogEntry
-import com.example.domain.RidePlatform
-import com.example.domain.TeachAcceptPoint
 import com.example.service.PermissionSnapshot
 import com.example.service.PermissionStatusHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-fun TeachAcceptScreen(
-    teachPoints: Map<RidePlatform, TeachAcceptPoint>,
-    onSavePoint: (TeachAcceptPoint) -> Unit,
-    onBack: () -> Unit
-) {
-    var selectedPlatform by remember { mutableStateOf(RidePlatform.RAPIDO) }
-    val currentPoint = teachPoints[selectedPlatform] ?: TeachAcceptPoint(selectedPlatform)
-    var xPercent by remember(selectedPlatform, currentPoint) { mutableFloatStateOf(currentPoint.xPercent) }
-    var yPercent by remember(selectedPlatform, currentPoint) { mutableFloatStateOf(currentPoint.yPercent) }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Teach Accept Button") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = "Last fallback only, on rule-matching offers after you tap Confirm. Map the Accept button position per ride app.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RidePlatform.entries.forEach { platform ->
-                    FilterChip(
-                        selected = platform == selectedPlatform,
-                        onClick = { selectedPlatform = platform },
-                        label = { Text(platform.displayName) }
-                    )
-                }
-            }
-
-            AzviSectionCard {
-                Text("${selectedPlatform.displayName} Target Crosshair", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(10.dp))
-                val primaryColor = MaterialTheme.colorScheme.primary
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                ) {
-                    drawRect(color = Color(0xFF0A1429))
-                    val cx = (xPercent / 100f) * size.width
-                    val cy = (yPercent / 100f) * size.height
-                    drawCircle(color = primaryColor, radius = 18f, center = Offset(cx, cy))
-                    drawLine(primaryColor, Offset(cx, 0f), Offset(cx, size.height), strokeWidth = 2f)
-                    drawLine(primaryColor, Offset(0f, cy), Offset(size.width, cy), strokeWidth = 2f)
-                }
-                Spacer(Modifier.height(10.dp))
-                Text("Horizontal X: ${xPercent.toInt()}%", style = MaterialTheme.typography.labelMedium)
-                Slider(value = xPercent, onValueChange = { xPercent = it }, valueRange = 5f..95f)
-                Text("Vertical Y: ${yPercent.toInt()}%", style = MaterialTheme.typography.labelMedium)
-                Slider(value = yPercent, onValueChange = { yPercent = it }, valueRange = 10f..95f)
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        onSavePoint(
-                            TeachAcceptPoint(
-                                platform = selectedPlatform,
-                                xPercent = xPercent,
-                                yPercent = yPercent,
-                                isConfigured = true
-                            )
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("teach_accept_save_button")
-                ) {
-                    Text("Save ${selectedPlatform.displayName} Position")
-                }
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -200,7 +97,7 @@ fun PermissionsScreen(
             PermissionRowCard(
                 icon = Icons.Filled.AccessibilityNew,
                 title = "Accessibility Service",
-                subtitle = "Required to read ride offer cards and tap Accept after you confirm.",
+                subtitle = "Required to read ride offer cards and alert you. Azvi never taps Accept — you confirm the ride yourself.",
                 granted = permissions.accessibilityEnabled,
                 onAction = { PermissionStatusHelper.openAccessibilitySettings(context) },
                 testTag = "settings_perm_accessibility"
@@ -208,7 +105,7 @@ fun PermissionsScreen(
             PermissionRowCard(
                 icon = Icons.Filled.Layers,
                 title = "Display over other apps",
-                subtitle = "Shows the floating quick-control bubble and ride confirm alert.",
+                subtitle = "Shows the floating quick-control bubble and the full-screen ride alert.",
                 granted = permissions.overlayEnabled,
                 onAction = { PermissionStatusHelper.openOverlaySettings(context) },
                 testTag = "settings_perm_overlay"
@@ -274,7 +171,7 @@ fun HelperSetupScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Azvi Helper improves driver-confirmed gesture reliability when Accessibility nodes are restricted on certain devices. If banking apps warn about wireless debugging, use 'Hide debugging from banking apps' in Settings.",
+                    text = "Azvi Helper status for this device. Azvi only reads offer cards and alerts you — it never taps Accept or any button in a ride app. If banking apps warn about wireless debugging, use 'Hide debugging from banking apps' in Settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -389,7 +286,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 Text("Legal Entity: AZVIRON TECHNOLOGIES", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Azvi Auto Clicker is a confirmation-only driver assistance tool supporting Rapido, Ola, Uber, Bharat Taxi, Porter, and inDrive. It evaluates fares using effective fare (base + add-on) and requires explicit 1-tap driver confirmation before any ride acceptance tap.",
+                    text = "Azvi Auto Clicker is an alert-only driver assistance tool supporting Rapido, Ola, Uber, Bharat Taxi, Porter, and inDrive. It evaluates fares using effective fare (base + add-on) and raises a full-screen alert for matching offers. Azvi alerts you. You confirm the ride — Azvi never taps Accept or any button inside a ride app.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             }

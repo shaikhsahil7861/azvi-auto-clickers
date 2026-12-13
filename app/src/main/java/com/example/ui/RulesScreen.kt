@@ -69,7 +69,7 @@ fun RulesScreen(
             Text("Owner's Recommended Rules", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "• Min fare: Rs 40 (effective = base + add-on)\n• Min rate: Rs 20/km (in Rupees)\n• Max pickup: 1.5 km\n• Ride type: Auto only\n• Long rides: Same 1-Tap Confirm prompt as any matching ride",
+                text = "• Min fare: Rs 40 (effective = base + add-on)\n• Min rate: Rs 20/km (in Rupees)\n• Max pickup: 1.5 km\n• Ride type: Auto only\n• Long rides: Same full-screen alert as any matching ride\n• Azvi alerts you. You confirm the ride.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -133,12 +133,12 @@ fun RulesScreen(
             }
         }
 
-        // Add-on Fare Parser & Confirmation-Only Tester
+        // Add-on Fare Parser & Alert Tester
         AzviSectionCard {
             Text("Add-on Fare Parser & Confirm Tester", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Test how Azvi parses base fare + add-on without double-counting, then triggers the driver 1-Tap Confirm alert if rules match.",
+                text = "Test how Azvi parses base fare + add-on without double-counting, then triggers the full-screen ride alert if rules match.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -222,7 +222,7 @@ fun RulesScreen(
                     .heightIn(min = 48.dp)
                     .testTag("evaluate_sample_card_button")
             ) {
-                Text("Evaluate Offer (Shows 1-Tap Confirm if Match)")
+                Text("Evaluate Offer (Shows Alert if Match)")
             }
         }
 

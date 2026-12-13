@@ -9,6 +9,7 @@ import com.example.domain.PlanTier
 import com.example.domain.RideFilterConfig
 import com.example.domain.RideOfferEvaluator
 import com.example.domain.RideOfferParser
+import com.example.domain.ParsedRideOffer
 import com.example.domain.RidePlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -179,6 +180,69 @@ class AzviDomainTests {
         AppLanguage.entries.forEach { lang ->
             val strings = LocalizedStrings.get(lang)
             assertTrue(strings.sevenRidesFree.isNotBlank())
+            assertTrue(strings.alertTagline.isNotBlank())
+            assertEquals("CONFIRM", strings.confirmRideButton)
+            assertEquals("SKIP", strings.skipRideButton)
         }
+        // Exact Alert + Driver Confirm tagline in English.
+        assertEquals(
+            "Azvi alerts you. You confirm the ride.",
+            LocalizedStrings.get(AppLanguage.ENGLISH).alertTagline
+        )
+        // Platform toggles: Rapido ON by default, the rest OFF.
+        assertTrue(RidePlatform.RAPIDO.defaultEnabledOnFreshInstall)
+        RidePlatform.entries.filter { it != RidePlatform.RAPIDO }.forEach { platform ->
+            assertFalse(platform.defaultEnabledOnFreshInstall)
+        }
+        assertEquals(
+            listOf(
+                RidePlatform.RAPIDO, RidePlatform.OLA, RidePlatform.UBER,
+                RidePlatform.BHARAT_TAXI, RidePlatform.PORTER, RidePlatform.INDRIVE
+            ),
+            RidePlatform.entries
+        )
+        // CONFIRM launches the driver app first, not the customer app.
+        assertEquals("com.olacabs.oladriver", RidePlatform.OLA.packageNames.first())
+        assertEquals("in.theporter.android.driverapp", RidePlatform.PORTER.packageNames.first())
+        // Plan limits: Normal 30/day, Premium unlimited.
+        assertEquals(30, PlanTier.NORMAL_WEEK.dailyRideLimit)
+        assertEquals(30, PlanTier.NORMAL_MONTH.dailyRideLimit)
+        assertNull(PlanTier.PREMIUM_WEEK.dailyRideLimit)
+        assertNull(PlanTier.PREMIUM_MONTH.dailyRideLimit)
+    }
+
+    @Test
+    fun `rules defaults fail silently below fare rate or beyond pickup`() {
+        val defaults = RideFilterConfig() // Rs 40 / Rs 20 per km / 1.5 km
+        fun offer(fare: Double, tripKm: Double, pickupKm: Double) = ParsedRideOffer(
+            offerId = "offer-test",
+            platform = RidePlatform.RAPIDO,
+            rideType = "Auto",
+            baseFareRupees = fare,
+            addOnFareRupees = 0.0,
+            effectiveFareRupees = fare,
+            addOnAlreadyIncluded = false,
+            pickupKm = pickupKm,
+            tripKm = tripKm,
+            estimatedMinutes = 15,
+            pickupArea = "",
+            dropArea = ""
+        )
+        // Passing offer: Rs 120, 4 km trip (Rs 30/km), 0.8 km pickup.
+        assertTrue(
+            RideOfferEvaluator.evaluate(offer(120.0, 4.0, 0.8), defaults, LocationFilterConfig()).matches
+        )
+        // Below min fare Rs 40: no alert.
+        assertFalse(
+            RideOfferEvaluator.evaluate(offer(35.0, 1.0, 0.5), defaults, LocationFilterConfig()).matches
+        )
+        // Below min Rs 20/km: no alert.
+        assertFalse(
+            RideOfferEvaluator.evaluate(offer(100.0, 8.0, 0.5), defaults, LocationFilterConfig()).matches
+        )
+        // Pickup beyond 1.5 km: no alert.
+        assertFalse(
+            RideOfferEvaluator.evaluate(offer(120.0, 4.0, 2.0), defaults, LocationFilterConfig()).matches
+        )
     }
 }

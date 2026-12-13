@@ -419,22 +419,22 @@ private fun DisclosureStep(
 
     val disclosureSections = remember {
         listOf(
-            "Hands-free interaction assistance" to
-                "Azvi Auto Clicker can observe supported ride-app screens and perform the driver-confirmed actions you configure, only after you deliberately enable the Accessibility Service in Android system settings. Azvi never turns Accessibility on by itself.",
+            "Ride alerts, driver confirms" to
+                "Azvi Auto Clicker reads supported ride-app screens (read-only) and raises a full-screen alert when an offer passes your rules, only after you deliberately enable the Accessibility Service in Android system settings. Azvi alerts you. You confirm the ride. Azvi never taps Accept or any button inside a ride app, and never turns Accessibility on by itself.",
             "Real-time request analysis" to
                 "The service reads visible ride offer details (fare, add-on amounts, pickup/drop locations, distances, and ride type labels) to compare incoming requests against your saved rules. When screen nodes cannot be read reliably, an on-device screenshot or OCR step may be used. Raw screen frames are never added to your ordinary Ride History records.",
-            "Floating quick controls" to
-                "If you allow Display Over Other Apps, Azvi shows a compact control bubble so you can check status, pause, resume, stop monitoring, or open the app without leaving your current screen.",
+            "Full-screen alert & floating controls" to
+                "If you allow Display Over Other Apps, Azvi shows the full-screen ride alert (fare, Rs/km, pickup, drop, CONFIRM and SKIP buttons) over the ride app, plus a compact control bubble to check status, pause, resume, stop monitoring, or open the app.",
             "Service continuity" to
                 "While monitoring is active, Android displays a persistent notification so the service remains reliable in the background. You stay in complete control and can pause or stop monitoring at any moment.",
             "Data privacy & responsible use" to
-                "Azvi uses account, subscription, and authorised-device details to provide and secure your service. Confirmed ride summaries may be stored in your protected Ride History and cleared according to retention rules. Limited diagnostics may be sent to investigate reliability issues. Payment credentials are handled exclusively by the external payment provider on our website and are never stored by Azvi. Azvi never sells personal data and never uses Accessibility data for advertising.",
+                "Azvi uses account, subscription, and authorised-device details to provide and secure your service. Summaries of rides actually accepted in the ride app may be stored in your protected Ride History; missed, skipped or expired offers are never recorded and cleared according to retention rules. Limited diagnostics may be sent to investigate reliability issues. Payment credentials are handled exclusively by the external payment provider on our website and are never stored by Azvi. Azvi never sells personal data and never uses Accessibility data for advertising.",
             "Use at your own risk" to
                 "Azvi operates alongside third-party ride platforms whose terms may restrict or suspend accounts using automation tools. You use this product entirely at your own risk; AZVIRON TECHNOLOGIES is not liable for any account restriction, suspension, or loss. Always review every offer and keep usage within safe, human-like limits.",
             "Independent product" to
                 "Azvi Auto Clicker is an independent driver-assistance product by AZVIRON TECHNOLOGIES. It is not affiliated with, sponsored by, or endorsed by Rapido, Ola, Uber, Bharat Taxi, Porter, inDrive, or any other ride platform. All platform names and trademarks belong to their respective owners.",
             "Your choices" to
-                "Accessibility, notifications, screen capture, and overlay permissions remain OFF until you explicitly grant them in system settings, and you may revoke any permission anytime. Azvi automatically suspends screen reading and interaction around supported banking, UPI, and payment flows to protect sensitive information."
+                "Accessibility, notifications, screen capture, and overlay permissions remain OFF until you explicitly grant them in system settings, and you may revoke any permission anytime. Azvi automatically suspends screen reading around supported banking, UPI, and payment flows to protect sensitive information."
         )
     }
 

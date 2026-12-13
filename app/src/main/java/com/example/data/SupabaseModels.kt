@@ -469,9 +469,10 @@ fun rideFromRow(row: Map<String, Any?>): AcceptedRideDoc {
 }
 
 /**
- * Payload for one CONFIRMED accepted ride. Only rides the driver confirmed
- * in Rapido (1-tap Confirm) are ever recorded here — missed offers are
- * never inserted, so History shows confirmed rides only.
+ * Payload for one accepted ride. Only rides actually accepted in the
+ * ride app (accepted-trip screen detected after the driver's own tap)
+ * are ever recorded here — missed offers are never inserted, so
+ * History shows accepted rides only.
  */
 fun rideInsertPayload(uid: String, offer: ParsedRideOffer): Map<String, Any?> = mapOf(
     "user_id" to uid,

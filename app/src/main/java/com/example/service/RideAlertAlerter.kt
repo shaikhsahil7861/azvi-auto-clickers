@@ -19,11 +19,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Strong sound + vibration alert while the driver-confirm prompt is up.
- * Starts the moment a matching offer prompts, repeats until the driver
- * taps Confirm / Skip or the prompt expires, and holds a short wake lock
- * so the alert is not missed with the screen off. Alerting only — this
- * never accepts anything; the driver still taps Confirm personally.
+ * Loud alarm sound + strong vibration while the full-screen ride alert
+ * is up. Starts the moment a rule-matching offer alerts, repeats until
+ * the driver taps CONFIRM / SKIP or the alert expires, and holds a
+ * short wake lock so the alert is not missed with the screen off.
+ * Sound and vibration follow the driver's Settings toggles; the wake
+ * lock is held either way so the alert itself is never missed.
+ * Alerting only — Azvi alerts you. You confirm the ride.
  */
 class RideAlertAlerter(private val context: Context) {
 
@@ -31,12 +33,17 @@ class RideAlertAlerter(private val context: Context) {
     private var toneGenerator: ToneGenerator? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
-    fun start(scope: CoroutineScope) {
+    fun start(
+        scope: CoroutineScope,
+        soundEnabled: Boolean = true,
+        vibrationEnabled: Boolean = true
+    ) {
         stop()
         acquireWakeLock()
         alertJob = scope.launch(Dispatchers.Main) {
             while (isActive) {
-                alertOnce()
+                if (vibrationEnabled) vibrate()
+                if (soundEnabled) beep()
                 delay(PROMPT_ALERT_REPEAT_MS)
             }
         }
@@ -51,11 +58,6 @@ class RideAlertAlerter(private val context: Context) {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
         wakeLock = null
-    }
-
-    private fun alertOnce() {
-        vibrate()
-        beep()
     }
 
     private fun vibrate() {

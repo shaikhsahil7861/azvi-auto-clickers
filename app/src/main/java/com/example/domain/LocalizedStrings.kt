@@ -65,6 +65,9 @@ data class AppStrings(
     val confirmRidePromptTitle: String,
     val confirmRideButton: String,
     val skipRideButton: String,
+    // Alert + Driver Confirm mode (14 Dec 2026): exact English tagline;
+    // Hindi/Marathi translated, other languages inherit the English text.
+    val alertTagline: String,
     // v1.5.7 UI port (13 Dec): intro slides, UTR, Profile, Home buttons
     val introSlide1Title: String,
     val introSlide1Body: String,
@@ -155,8 +158,9 @@ object LocalizedStrings {
             historyTitle = "राइड इतिहास",
             settingsTitle = "सेटिंग्स",
             confirmRidePromptTitle = "राइड कन्फर्म करें",
-            confirmRideButton = "1-टैप कन्फर्म",
-            skipRideButton = "छोड़ें",
+            confirmRideButton = "CONFIRM",
+            skipRideButton = "SKIP",
+            alertTagline = "Azvi आपको अलर्ट करता है। राइड आप खुद कन्फर्म करते हैं।",
             introSlide1Title = "Smart Ride Assistance",
             introSlide1Body = "Azvi आने वाली ride requests देखता है और आपकी save की हुई preferences से उन्हें accept या decline करने में मदद करता है — ताकि आपका ध्यान road पर रहे।",
             introSlide2Title = "Smart Fare Filtering",
@@ -241,8 +245,9 @@ object LocalizedStrings {
             historyTitle = "राइड इतिहास",
             settingsTitle = "सेटिंग्ज",
             confirmRidePromptTitle = "राइड कन्फर्म करा",
-            confirmRideButton = "1-टॅप कन्फर्म",
-            skipRideButton = "वगळा",
+            confirmRideButton = "CONFIRM",
+            skipRideButton = "SKIP",
+            alertTagline = "Azvi तुम्हाला अलर्ट करतो. राइड तुम्ही स्वतः कन्फर्म करता.",
             introSlide1Title = "Smart Ride Assistance",
             introSlide1Body = "Azvi येणाऱ्या ride requests पाहते आणि तुमच्या save केलेल्या preferences ने त्या accept किंवा decline करायला मदत करते — जेणेकरून तुमचे लक्ष road वर राहील.",
             introSlide2Title = "Smart Fare Filtering",
@@ -298,7 +303,7 @@ object LocalizedStrings {
             rideFiltersTitle = "રાઇડ ફિલ્ટર્સ", monitoringOn = "મોનિટરિંગ ચાલુ", monitoringOff = "મોનિટરિંગ બંધ",
             viewPlans = "પ્લાન જુઓ", locationFilterTitle = "લોકેશન ફિલ્ટર", rechargeTitle = "રિચાર્જ અને પ્લાન",
             referEarnTitle = "રેફર અને અર્ન", historyTitle = "ઇતિહાસ", settingsTitle = "સેટિંગ્સ",
-            confirmRideButton = "1-ટેપ કન્ફર્મ", skipRideButton = "છોડો"
+            confirmRideButton = "CONFIRM", skipRideButton = "SKIP"
         )
         AppLanguage.TELUGU -> english().copy(
             navHome = "హోమ్", navRules = "నియమాలు", navHistory = "చరిత్ర", navRefer = "రిఫర్", navSettings = "సెట్టింగ్స్",
@@ -309,7 +314,7 @@ object LocalizedStrings {
             rideFiltersTitle = "రైడ్ ఫిల్టర్లు", monitoringOn = "మానిటరింగ్ ఆన్", monitoringOff = "మానిటరింగ్ ఆఫ్",
             viewPlans = "ప్లాన్లు చూడండి", locationFilterTitle = "లొకేషన్ ఫిల్టర్", rechargeTitle = "రీఛార్జ్ & ప్లాన్లు",
             referEarnTitle = "రిఫర్ & సంపాదించండి", historyTitle = "చరిత్ర", settingsTitle = "సెట్టింగ్స్",
-            confirmRideButton = "1-ట్యాప్ నిర్ధారణ", skipRideButton = "దాటవేయి"
+            confirmRideButton = "CONFIRM", skipRideButton = "SKIP"
         )
         AppLanguage.TAMIL -> english().copy(
             navHome = "முகப்பு", navRules = "விதிகள்", navHistory = "வரலாறு", navRefer = "பரிந்துரை", navSettings = "அமைப்புகள்",
@@ -320,7 +325,7 @@ object LocalizedStrings {
             rideFiltersTitle = "சவாரி வடிகட்டிகள்", monitoringOn = "கண்காணிப்பு இயக்கத்தில்", monitoringOff = "கண்காணிப்பு நிறுத்தப்பட்டது",
             viewPlans = "திட்டங்களைப் பார்", locationFilterTitle = "இட வடிகட்டி", rechargeTitle = "ரீசார்ஜ் & திட்டங்கள்",
             referEarnTitle = "பரிந்துரை & பெறுக", historyTitle = "வரலாறு", settingsTitle = "அமைப்புகள்",
-            confirmRideButton = "1-தட்டு உறுதி", skipRideButton = "தவிர்"
+            confirmRideButton = "CONFIRM", skipRideButton = "SKIP"
         )
         AppLanguage.KANNADA -> english().copy(
             navHome = "ಹೋಮ್", navRules = "ನಿಯಮಗಳು", navHistory = "ಇತಿಹಾಸ", navRefer = "ರೆಫರ್", navSettings = "ಸೆಟ್ಟಿಂಗ್‌ಗಳು",
@@ -331,7 +336,7 @@ object LocalizedStrings {
             rideFiltersTitle = "ರೈಡ್ ಫಿಲ್ಟರ್‌ಗಳು", monitoringOn = "ಮಾನಿಟರಿಂಗ್ ಆನ್", monitoringOff = "ಮಾನಿಟರಿಂಗ್ ಆಫ್",
             viewPlans = "ಪ್ಲಾನ್‌ಗಳನ್ನು ನೋಡಿ", locationFilterTitle = "ಲೊಕೇಶನ್ ಫಿಲ್ಟರ್", rechargeTitle = "ರಿಚಾರ್ಜ್ & ಪ್ಲಾನ್‌ಗಳು",
             referEarnTitle = "ರೆಫರ್ & ಗಳಿಸಿ", historyTitle = "ಇತಿಹಾಸ", settingsTitle = "ಸೆಟ್ಟಿಂಗ್‌ಗಳು",
-            confirmRideButton = "1-ಟ್ಯಾಪ್ ದೃಢೀಕರಿಸಿ", skipRideButton = "ಬಿಟ್ಟುಬಿಡಿ"
+            confirmRideButton = "CONFIRM", skipRideButton = "SKIP"
         )
         AppLanguage.MALAYALAM -> english().copy(
             navHome = "ഹോം", navRules = "നിയമങ്ങൾ", navHistory = "ചരിത്രം", navRefer = "റഫർ", navSettings = "സെറ്റിംഗ്സ്",
@@ -342,7 +347,7 @@ object LocalizedStrings {
             rideFiltersTitle = "റൈഡ് ഫിൽട്ടറുകൾ", monitoringOn = "മോണിറ്ററിംഗ് ഓൺ", monitoringOff = "മോണിറ്ററിംഗ് ഓഫ്",
             viewPlans = "പ്ലാനുകൾ കാണുക", locationFilterTitle = "ലൊക്കേഷൻ ഫിൽട്ടർ", rechargeTitle = "റീചാർജ് & പ്ലാനുകൾ",
             referEarnTitle = "റഫർ & നേടുക", historyTitle = "ചരിത്രം", settingsTitle = "സെറ്റിംഗ്സ്",
-            confirmRideButton = "1-ടാപ്പ് സ്ഥിരീകരിക്കുക", skipRideButton = "ഒഴിവാക്കുക"
+            confirmRideButton = "CONFIRM", skipRideButton = "SKIP"
         )
         AppLanguage.BENGALI -> english().copy(
             navHome = "হোম", navRules = "নিয়ম", navHistory = "ইতিহাস", navRefer = "রেফার", navSettings = "সেটিংস",
@@ -353,7 +358,7 @@ object LocalizedStrings {
             rideFiltersTitle = "রাইড ফিল্টার", monitoringOn = "মনিটরিং চালু", monitoringOff = "মনিটরিং বন্ধ",
             viewPlans = "প্ল্যান দেখুন", locationFilterTitle = "লোকেশন ফিল্টার", rechargeTitle = "রিচার্জ ও প্ল্যান",
             referEarnTitle = "রেফার ও আয়", historyTitle = "ইতিহাস", settingsTitle = "সেটিংস",
-            confirmRideButton = "১-ট্যাপ নিশ্চিত", skipRideButton = "এড়িয়ে যান"
+            confirmRideButton = "CONFIRM", skipRideButton = "SKIP"
         )
         AppLanguage.PUNJABI -> english().copy(
             navHome = "ਹੋਮ", navRules = "ਨਿਯਮ", navHistory = "ਇਤਿਹਾਸ", navRefer = "ਰੈਫਰ", navSettings = "ਸੈਟਿੰਗਾਂ",
@@ -364,7 +369,7 @@ object LocalizedStrings {
             rideFiltersTitle = "ਰਾਈਡ ਫਿਲਟਰ", monitoringOn = "ਮਾਨੀਟਰਿੰਗ ਚਾਲੂ", monitoringOff = "ਮਾਨੀਟਰਿੰਗ ਬੰਦ",
             viewPlans = "ਪਲਾਨ ਦੇਖੋ", locationFilterTitle = "ਲੋਕੇਸ਼ਨ ਫਿਲਟਰ", rechargeTitle = "ਰੀਚਾਰਜ ਅਤੇ ਪਲਾਨ",
             referEarnTitle = "ਰੈਫਰ ਅਤੇ ਕਮਾਓ", historyTitle = "ਇਤਿਹਾਸ", settingsTitle = "ਸੈਟਿੰਗਾਂ",
-            confirmRideButton = "1-ਟੈਪ ਪੁਸ਼ਟੀ", skipRideButton = "ਛੱਡੋ"
+            confirmRideButton = "CONFIRM", skipRideButton = "SKIP"
         )
         AppLanguage.ODIA -> english().copy(
             navHome = "ହୋମ୍", navRules = "ନିୟମ", navHistory = "ଇତିହାସ", navRefer = "ରେଫର୍", navSettings = "ସେଟିଂସ୍",
@@ -375,7 +380,7 @@ object LocalizedStrings {
             rideFiltersTitle = "ରାଇଡ୍ ଫିଲ୍ଟର୍", monitoringOn = "ମନିଟରିଂ ଚାଲୁ", monitoringOff = "ମନିଟରିଂ ବନ୍ଦ",
             viewPlans = "ପ୍ଲାନ୍ ଦେଖନ୍ତୁ", locationFilterTitle = "ଲୋକେସନ୍ ଫିଲ୍ଟର୍", rechargeTitle = "ରିଚାର୍ଜ ଓ ପ୍ଲାନ୍",
             referEarnTitle = "ରେଫର୍ ଓ ଆୟ", historyTitle = "ଇତିହାସ", settingsTitle = "ସେଟିଂସ୍",
-            confirmRideButton = "1-ଟ୍ୟାପ୍ ନିଶ୍ଚିତ", skipRideButton = "ଛାଡ଼ନ୍ତୁ"
+            confirmRideButton = "CONFIRM", skipRideButton = "SKIP"
         )
         AppLanguage.URDU -> english().copy(
             navHome = "ہوم", navRules = "قوانین", navHistory = "تاریخ", navRefer = "ریفر", navSettings = "سیٹنگز",
@@ -386,7 +391,7 @@ object LocalizedStrings {
             rideFiltersTitle = "رائیڈ فلٹرز", monitoringOn = "مانیٹرنگ آن", monitoringOff = "مانیٹرنگ آف",
             viewPlans = "پلان دیکھیں", locationFilterTitle = "لوکیشن فلٹر", rechargeTitle = "ریچارج اور پلانز",
             referEarnTitle = "ریفر کریں", historyTitle = "رائیڈ ہسٹری", settingsTitle = "سیٹنگز",
-            confirmRideButton = "1-ٹیپ تصدیق", skipRideButton = "چھوڑیں"
+            confirmRideButton = "CONFIRM", skipRideButton = "SKIP"
         )
     }
 
@@ -428,8 +433,9 @@ object LocalizedStrings {
         historyTitle = "History",
         settingsTitle = "Settings",
         confirmRidePromptTitle = "Matching Ride Offer",
-        confirmRideButton = "1-Tap Confirm",
-        skipRideButton = "Skip",
+        confirmRideButton = "CONFIRM",
+        skipRideButton = "SKIP",
+        alertTagline = "Azvi alerts you. You confirm the ride.",
         introSlide1Title = "Smart Ride Assistance",
         introSlide1Body = "Azvi monitors incoming ride requests and helps you accept or decline them using your saved preferences — so you can stay focused on the road.",
         introSlide2Title = "Smart Fare Filtering",

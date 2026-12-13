@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
@@ -37,6 +36,8 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -83,7 +84,8 @@ fun SettingsScreen(
     onOpenFilters: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
-    onOpenTeachAccept: () -> Unit,
+    onToggleAlertSound: (Boolean) -> Unit,
+    onToggleAlertVibration: (Boolean) -> Unit,
     onToggleFloatingWidget: (Boolean) -> Unit,
     onChangeWidgetAlpha: (Int) -> Unit,
     onUpdateVoiceSettings: (Boolean, Boolean) -> Unit,
@@ -193,16 +195,83 @@ fun SettingsScreen(
             )
         }
 
-        // Widget Controls (confirmation-only: no accept-speed or
-        // tap-delay settings — the driver's Confirm tap acts instantly)
+        // Ride Alert (ALERT + DRIVER CONFIRM MODE): Azvi alerts, the
+        // driver confirms. No tapping settings exist — Azvi never taps
+        // Accept or any button inside a ride app.
         AzviSectionCard {
-            SettingsActionRow(
-                icon = Icons.Filled.GpsFixed,
-                title = "Teach Accept button",
-                subtitle = "Crosshair capture or manual X/Y % position per ride app",
-                onClick = onOpenTeachAccept,
-                testTag = "settings_teach_accept_row"
+            Text("Ride Alert", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = strings.alertTagline,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
             )
+            Text(
+                text = "Full-screen alert with fare, Rs/km, pickup distance and drop area when an offer passes your rules. CONFIRM opens the ride app — you tap Accept yourself. Rules and platform toggles (Rapido, Ola, Uber, Bharat Taxi, Porter, inDrive) are in Ride Filters.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Filled.VolumeUp, contentDescription = "Alert sound", tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text("Alert sound", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Loud alarm while the ride alert is on screen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = localSettings.alertSoundEnabled,
+                    onCheckedChange = onToggleAlertSound,
+                    modifier = Modifier.testTag("settings_alert_sound_switch")
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Filled.Vibration, contentDescription = "Alert vibration", tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text("Alert vibration", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Strong vibration while the ride alert is on screen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = localSettings.alertVibrationEnabled,
+                    onCheckedChange = onToggleAlertVibration,
+                    modifier = Modifier.testTag("settings_alert_vibration_switch")
+                )
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             Row(

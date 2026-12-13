@@ -1,15 +1,16 @@
 package com.example.service
 
+import com.example.domain.AppLanguage
 import com.example.domain.AppStrings
 import com.example.domain.DebugOfferLogEntry
 import com.example.domain.LocalizedStrings
-import com.example.domain.AppLanguage
 import com.example.domain.LocationFilterConfig
 import com.example.domain.ParsedRideOffer
 import com.example.domain.RideFilterConfig
 import com.example.domain.RidePlatform
-import com.example.domain.TeachAcceptPoint
+import com.example.domain.isAwaitingAcceptanceExpired
 import com.example.domain.shouldPublishOffer
+import com.example.domain.shouldRecordAcceptedRide
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,15 +25,28 @@ enum class BubbleStatus(val label: String) {
 }
 
 /**
- * Emitted after the driver personally taps Confirm. [tapDispatched] is true
- * only when the Accept tap was actually performed in the ride app — History
- * and counters record the ride only then (missed/expired offers never do).
+ * Emitted ONLY when the ride app's accepted-trip screen is detected
+ * (read-only) after the driver tapped CONFIRM on the Azvi alert and then
+ * tapped Accept himself in the ride app. History and the daily counter
+ * record the ride only then — missed/skipped/expired offers never do.
+ * Azvi itself never taps Accept or any button inside a ride app.
  */
-data class ConfirmedRideEvent(
+data class AcceptedRideDetectedEvent(
     val offer: ParsedRideOffer,
-    val tapDispatched: Boolean
+    val detectedAtMs: Long
 )
 
+/**
+ * Central state for ALERT + DRIVER CONFIRM MODE:
+ *  - a rule-matching offer is published as the pending alert;
+ *  - CONFIRM only marks the offer "awaiting acceptance" (the caller then
+ *    brings the ride app to the foreground so the driver taps Accept
+ *    himself) — nothing is recorded yet;
+ *  - SKIP / expiry clear the alert and record nothing;
+ *  - when the accepted-trip screen is detected in that ride app within
+ *    the detection window, exactly one [AcceptedRideDetectedEvent] is
+ *    emitted (dedupe by offer id) for History + counting.
+ */
 object RideControlCoordinator {
 
     private val _monitoringRunning = MutableStateFlow(false)
@@ -50,19 +64,21 @@ object RideControlCoordinator {
     private val _widgetIdleAlphaPercent = MutableStateFlow(50)
     val widgetIdleAlphaPercent: StateFlow<Int> = _widgetIdleAlphaPercent.asStateFlow()
 
-    /** Floating bubble visibility — independent of the prompt overlay. */
+    /** Floating bubble visibility — independent of the alert overlay. */
     private val _bubbleVisible = MutableStateFlow(true)
     val bubbleVisible: StateFlow<Boolean> = _bubbleVisible.asStateFlow()
 
-    /** True while the heads-up overlay confirm prompt is on screen. */
+    /** True while the full-screen alert overlay is on screen. */
     private val _overlayPromptShowing = MutableStateFlow(false)
     val overlayPromptShowing: StateFlow<Boolean> = _overlayPromptShowing.asStateFlow()
 
     private val _pendingConfirmationOffer = MutableStateFlow<ParsedRideOffer?>(null)
     val pendingConfirmationOffer: StateFlow<ParsedRideOffer?> = _pendingConfirmationOffer.asStateFlow()
 
-    private val _confirmedRideEvents = MutableSharedFlow<ConfirmedRideEvent>(extraBufferCapacity = 8)
-    val confirmedRideEvents: SharedFlow<ConfirmedRideEvent> = _confirmedRideEvents.asSharedFlow()
+    private val _acceptedRideEvents =
+        MutableSharedFlow<AcceptedRideDetectedEvent>(extraBufferCapacity = 8)
+    val acceptedRideEvents: SharedFlow<AcceptedRideDetectedEvent> =
+        _acceptedRideEvents.asSharedFlow()
 
     private val _debugLogEvents = MutableSharedFlow<DebugOfferLogEntry>(extraBufferCapacity = 16)
     val debugLogEvents: SharedFlow<DebugOfferLogEntry> = _debugLogEvents.asSharedFlow()
@@ -73,20 +89,17 @@ object RideControlCoordinator {
     @Volatile
     var currentLocationFilter: LocationFilterConfig = LocationFilterConfig()
 
+    /** Alert sound toggle (Settings), synced from preferences. */
     @Volatile
-    var currentTeachPoints: Map<RidePlatform, TeachAcceptPoint> = emptyMap()
+    var alertSoundEnabled: Boolean = true
 
-    /** Localized strings for the overlay prompt (synced from settings). */
+    /** Alert vibration toggle (Settings), synced from preferences. */
+    @Volatile
+    var alertVibrationEnabled: Boolean = true
+
+    /** Localized strings for the alert overlay (synced from settings). */
     @Volatile
     var currentStrings: AppStrings = LocalizedStrings.get(AppLanguage.ENGLISH)
-
-    /**
-     * Performs the Accept tap in the ride app. Set by the accessibility
-     * service; invoked ONLY from [confirmPendingOffer], i.e. only after
-     * the driver personally taps Confirm. Returns true when tapped.
-     */
-    @Volatile
-    var onDriverConfirmTapAction: ((ParsedRideOffer) -> Boolean)? = null
 
     @Volatile
     var onToggleMonitoringFromOverlay: ((Boolean) -> Unit)? = null
@@ -107,6 +120,18 @@ object RideControlCoordinator {
     @Volatile
     private var dismissedAtMs: Long = 0L
 
+    // Offer the driver confirmed on the Azvi alert; Azvi now watches that
+    // ride app (read-only) for its accepted-trip screen. Nothing has been
+    // recorded yet — recording happens only on accepted-state detection.
+    @Volatile
+    private var awaitingAcceptanceOffer: ParsedRideOffer? = null
+
+    @Volatile
+    private var awaitingSinceMs: Long = 0L
+
+    /** Offer ids already recorded — the same ride never counts twice. */
+    private val recordedOfferIds = LinkedHashSet<String>()
+
     fun currentBubbleStatus(): BubbleStatus {
         return when {
             !_accessibilityConnected.value -> BubbleStatus.SETUP
@@ -118,9 +143,10 @@ object RideControlCoordinator {
     fun updateMonitoringRunning(running: Boolean) {
         _monitoringRunning.value = running
         if (!running) {
-            // Monitoring off: no prompt may linger.
+            // Monitoring off: no alert may linger, no stale watch.
             _pendingConfirmationOffer.value = null
             pendingSinceMs = 0L
+            clearAwaitingAcceptance()
         }
     }
 
@@ -152,9 +178,10 @@ object RideControlCoordinator {
     }
 
     /**
-     * Publishes a rule-matching offer as the pending confirm prompt.
-     * Returns false (prompt unchanged) when another offer is already
+     * Publishes a rule-matching offer as the pending alert.
+     * Returns false (alert unchanged) when another offer is already
      * pending or this offer was just skipped by the driver.
+     * Rule-failing offers never reach here — they stay silent.
      */
     fun publishMatchingOfferForDriverConfirmation(offer: ParsedRideOffer): Boolean {
         val now = System.currentTimeMillis()
@@ -171,7 +198,7 @@ object RideControlCoordinator {
         return true
     }
 
-    /** Driver tapped Skip: clear the prompt and suppress re-prompt briefly. */
+    /** Driver tapped SKIP: clear the alert, suppress re-alert briefly, record nothing. */
     fun dismissPendingOffer() {
         _pendingConfirmationOffer.value?.let { offer ->
             dismissedOfferId = offer.offerId
@@ -192,20 +219,79 @@ object RideControlCoordinator {
     }
 
     /**
-     * Invoked ONLY when the driver explicitly taps the 1-Tap Confirm button
-     * (overlay prompt or in-app dialog). Performs the Accept tap in the ride
-     * app immediately — no extra dialogs or steps after the tap.
+     * Invoked ONLY when the driver taps CONFIRM on the alert (overlay or
+     * in-app fallback). This does NOT tap anything in the ride app and
+     * does NOT record the ride: it starts the read-only watch for the
+     * accepted-trip screen and returns the offer so the caller can bring
+     * that ride app to the foreground for the driver's own Accept tap.
      */
     fun confirmPendingOffer(): ParsedRideOffer? {
         val offer = _pendingConfirmationOffer.value ?: return null
         _pendingConfirmationOffer.value = null
         pendingSinceMs = 0L
-        val tapDispatched = onDriverConfirmTapAction?.invoke(offer) ?: false
-        _confirmedRideEvents.tryEmit(ConfirmedRideEvent(offer, tapDispatched))
+        awaitingAcceptanceOffer = offer
+        awaitingSinceMs = System.currentTimeMillis()
         return offer
+    }
+
+    /** Platform whose accepted-trip screen is being watched, if any. */
+    fun awaitingAcceptancePlatform(): RidePlatform? = awaitingAcceptanceOffer?.platform
+
+    /**
+     * Called by the accessibility service (read-only) when a ride app
+     * shows its accepted-trip screen. Emits exactly one recording event
+     * if this matches the offer the driver confirmed, inside the
+     * detection window, and was not already recorded. Returns the
+     * recorded offer, or null when nothing should be recorded.
+     */
+    fun onAcceptedStateDetected(
+        platform: RidePlatform,
+        nowMs: Long = System.currentTimeMillis()
+    ): ParsedRideOffer? {
+        val awaiting = awaitingAcceptanceOffer
+        val record = shouldRecordAcceptedRide(
+            awaitingOfferId = awaiting?.offerId,
+            awaitingPlatform = awaiting?.platform,
+            detectedPlatform = platform,
+            confirmedAtMs = awaitingSinceMs,
+            nowMs = nowMs,
+            alreadyRecordedOfferIds = recordedOfferIds
+        )
+        if (!record || awaiting == null) {
+            expireAwaitingAcceptanceIfStale(nowMs)
+            return null
+        }
+        recordedOfferIds.add(awaiting.offerId)
+        if (recordedOfferIds.size > MAX_RECORDED_OFFER_IDS) {
+            val iterator = recordedOfferIds.iterator()
+            while (recordedOfferIds.size > MAX_RECORDED_OFFER_IDS && iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            }
+        }
+        clearAwaitingAcceptance()
+        _acceptedRideEvents.tryEmit(AcceptedRideDetectedEvent(awaiting, nowMs))
+        return awaiting
+    }
+
+    /** Drops the awaiting-acceptance watch once its window has passed. */
+    fun expireAwaitingAcceptanceIfStale(nowMs: Long = System.currentTimeMillis()) {
+        if (awaitingAcceptanceOffer != null &&
+            isAwaitingAcceptanceExpired(awaitingSinceMs, nowMs)
+        ) {
+            // Driver never accepted (or detection missed it): nothing recorded.
+            clearAwaitingAcceptance()
+        }
+    }
+
+    private fun clearAwaitingAcceptance() {
+        awaitingAcceptanceOffer = null
+        awaitingSinceMs = 0L
     }
 
     fun emitDebugLog(entry: DebugOfferLogEntry) {
         _debugLogEvents.tryEmit(entry)
     }
+
+    private const val MAX_RECORDED_OFFER_IDS = 200
 }

@@ -29,10 +29,10 @@ import com.example.domain.RideFilterConfig
 import com.example.domain.RideOfferEvaluator
 import com.example.domain.RideOfferParser
 import com.example.domain.RidePlatform
-import com.example.domain.TeachAcceptPoint
 import com.example.service.AzviOverlayService
 import com.example.service.PermissionSnapshot
 import com.example.service.PermissionStatusHelper
+import com.example.service.RideAppLauncher
 import com.example.service.RideControlCoordinator
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.CancellationException
@@ -69,7 +69,8 @@ class AppSettingsViewModel(
         viewModelScope.launch {
             prefsRepo.settingsFlow.collect { local ->
                 RideControlCoordinator.currentRideFilter = local.rideFilterConfig
-                RideControlCoordinator.currentTeachPoints = local.teachAcceptPoints
+                RideControlCoordinator.alertSoundEnabled = local.alertSoundEnabled
+                RideControlCoordinator.alertVibrationEnabled = local.alertVibrationEnabled
                 RideControlCoordinator.currentStrings =
                     LocalizedStrings.get(local.language)
                 RideControlCoordinator.updateBubbleVisible(local.showFloatingWidget)
@@ -134,8 +135,14 @@ class AppSettingsViewModel(
         viewModelScope.launch { prefsRepo.saveRideFilterConfig(config) }
     }
 
-    fun saveTeachAcceptPoint(point: TeachAcceptPoint) {
-        viewModelScope.launch { prefsRepo.saveTeachAcceptPoint(point) }
+    fun setAlertSoundEnabled(enabled: Boolean) {
+        RideControlCoordinator.alertSoundEnabled = enabled
+        viewModelScope.launch { prefsRepo.setAlertSoundEnabled(enabled) }
+    }
+
+    fun setAlertVibrationEnabled(enabled: Boolean) {
+        RideControlCoordinator.alertVibrationEnabled = enabled
+        viewModelScope.launch { prefsRepo.setAlertVibrationEnabled(enabled) }
     }
 
     fun clearDebugOfferLog() {
@@ -275,19 +282,14 @@ class DriverSessionViewModel(
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
     init {
-        // Single recording path for driver-confirmed rides, whether the
-        // driver tapped Confirm on the overlay prompt or the in-app dialog.
-        // History/counters record ONLY when the Accept tap was actually
-        // performed in the ride app; missed/expired offers never reach here.
+        // Single recording path (ALERT + DRIVER CONFIRM MODE): a ride is
+        // recorded ONLY when the ride app's accepted-trip screen is
+        // detected after the driver's own Accept tap. CONFIRM on the
+        // Azvi alert records nothing by itself; skipped/expired/missed
+        // offers never reach here, so History shows confirmed rides only.
         viewModelScope.launch {
-            RideControlCoordinator.confirmedRideEvents.collect { event ->
+            RideControlCoordinator.acceptedRideEvents.collect { event ->
                 val offer = event.offer
-                if (!event.tapDispatched) {
-                    _statusBanner.value =
-                        "Could not tap Accept in ${offer.platform.displayName}. " +
-                            "Open the ride app and accept manually if the ride is still there."
-                    return@collect
-                }
                 val account = (userAccount.value as? UiState.Success)?.data
                 if (account == null) return@collect
                 val res = repository.recordConfirmedAcceptedRide(
@@ -386,7 +388,7 @@ class DriverSessionViewModel(
             val serviceIntent = Intent(context, AzviOverlayService::class.java)
             if (enabled) {
                 // Overlay service runs whenever monitoring is on so the
-                // confirm prompt + alert can appear over the ride app.
+                // full-screen ride alert can appear over the ride app.
                 // The floating bubble itself follows showFloatingWidget.
                 RideControlCoordinator.updateBubbleVisible(showFloatingWidget)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -456,12 +458,14 @@ class DriverSessionViewModel(
     }
 
     /**
-     * Driver tapped Confirm on the in-app dialog. The Accept tap + History
-     * recording happen through RideControlCoordinator (same path as the
-     * overlay prompt) — one tap, no extra steps.
+     * Driver tapped CONFIRM on the in-app alert fallback. Azvi only
+     * brings the ride app to the foreground — the driver taps Accept
+     * himself there, and History/counters record the ride only when
+     * the accepted-trip screen is detected. Azvi never taps Accept.
      */
-    fun confirmAndAcceptPendingOffer() {
-        RideControlCoordinator.confirmPendingOffer()
+    fun confirmPendingOffer(context: Context) {
+        val offer = RideControlCoordinator.confirmPendingOffer() ?: return
+        RideAppLauncher.launchRideApp(context, offer.platform)
     }
 
     fun dismissPendingOffer() {

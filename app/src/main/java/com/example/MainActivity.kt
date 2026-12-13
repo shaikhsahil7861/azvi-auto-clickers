@@ -81,7 +81,6 @@ import com.example.ui.RideFiltersScreen
 import com.example.ui.RulesScreen
 import com.example.ui.ScannerPaymentScreen
 import com.example.ui.SettingsScreen
-import com.example.ui.TeachAcceptScreen
 import com.example.ui.UtrScreen
 import com.example.ui.theme.AzviTheme
 import com.example.viewmodel.AppSettingsViewModel
@@ -99,7 +98,6 @@ private object AzviRoutes {
     const val PROFILE = "profile"
     const val RIDE_FILTERS = "ride_filters"
     const val LOCATION_FILTER = "location_filter"
-    const val TEACH_ACCEPT = "teach_accept"
     const val PERMISSIONS = "permissions"
     const val HELPER_SETUP = "helper_setup"
     const val OFFER_LOG = "offer_log"
@@ -294,7 +292,7 @@ private fun AuthenticatedAzviApp(
     val payments = (paymentsState as? UiState.Success)?.data.orEmpty()
 
     // Today's accepted count + earnings from confirmed rides only
-    // (History holds Rapido-confirmed rides; missed offers never recorded).
+    // (History holds rides actually accepted in the ride app; missed offers never recorded).
     val today = remember(ridesState) {
         val rides = (ridesState as? UiState.Success)?.data.orEmpty()
         todayStats(
@@ -517,7 +515,8 @@ private fun AuthenticatedAzviApp(
                         onOpenFilters = { navController.navigate(AzviRoutes.RIDE_FILTERS) },
                         onSelectTheme = { appSettingsViewModel.setThemeMode(it) },
                         onSelectLanguage = { appSettingsViewModel.setLanguage(it) },
-                        onOpenTeachAccept = { navController.navigate(AzviRoutes.TEACH_ACCEPT) },
+                        onToggleAlertSound = { appSettingsViewModel.setAlertSoundEnabled(it) },
+                        onToggleAlertVibration = { appSettingsViewModel.setAlertVibrationEnabled(it) },
                         onToggleFloatingWidget = { appSettingsViewModel.setShowFloatingWidget(it, context) },
                         onChangeWidgetAlpha = { appSettingsViewModel.setWidgetIdleAlpha(it) },
                         onUpdateVoiceSettings = { en, readFare ->
@@ -648,14 +647,6 @@ private fun AuthenticatedAzviApp(
                     )
                 }
 
-                composable(AzviRoutes.TEACH_ACCEPT) {
-                    TeachAcceptScreen(
-                        teachPoints = localSettings.teachAcceptPoints,
-                        onSavePoint = { appSettingsViewModel.saveTeachAcceptPoint(it) },
-                        onBack = { navController.popBackStack() }
-                    )
-                }
-
                 composable(AzviRoutes.PERMISSIONS) {
                     PermissionsScreen(
                         permissions = permissions,
@@ -703,14 +694,16 @@ private fun AuthenticatedAzviApp(
         }
     }
 
-    // In-app fallback prompt — the heads-up overlay prompt over the ride
-    // app is primary; show this only when the overlay is not on screen.
+    // In-app fallback alert — the full-screen overlay alert over the
+    // ride app is primary; show this only when the overlay is not on
+    // screen (e.g. overlay permission missing). CONFIRM only opens the
+    // ride app; the driver taps Accept himself.
     if (!overlayPromptShowing) {
         pendingOffer?.let { offer ->
             RideConfirmationDialog(
                 offer = offer,
                 strings = strings,
-                onConfirm = { sessionViewModel.confirmAndAcceptPendingOffer() },
+                onConfirm = { sessionViewModel.confirmPendingOffer(context) },
                 onSkip = { sessionViewModel.dismissPendingOffer() }
             )
         }
@@ -719,14 +712,14 @@ private fun AuthenticatedAzviApp(
 
 private fun azviTermsParagraphs() = listOf(
     "Azvi Auto Clicker is an independent driver-assistance utility published by AZVIRON TECHNOLOGIES. It is not affiliated with or endorsed by any ride platform.",
-    "Confirmation-Only Operation: Azvi evaluates incoming ride offers against your configured filters and displays a confirmation prompt. Azvi never accepts rides on its own without your 1-tap Confirm action.",
+    "Alert + Driver Confirm Operation: Azvi evaluates incoming ride offers against your configured filters and displays a full-screen alert for matching offers. Azvi alerts you. You confirm the ride. Azvi never taps Accept or any button inside a ride app — CONFIRM only opens the ride app so you can tap Accept yourself.",
     "Free Trial & Subscriptions: New drivers receive 7 free accepted rides. Additional bonus rides may be earned through Refer & Earn (3 free rides per friend). Plans (Normal Rs 9/day, Rs 49/week, Rs 149/month; Premium Rs 15/day, Rs 75/week, Rs 200/month) are purchased via Razorpay on the Azvi website.",
     "Use at Your Own Risk: Third-party ride apps may restrict automation tools. You remain solely responsible for your ride-app account and road safety."
 )
 
 private fun azviPrivacyParagraphs() = listOf(
     "AZVIRON TECHNOLOGIES respects driver privacy. Accessibility and overlay permissions remain off until explicitly enabled by you in Android system settings.",
-    "Ride Details & History: Only parsed summaries of confirmed accepted rides are stored in your protected Ride History. Raw screen frames are never added to ordinary history records.",
+    "Ride Details & History: Only parsed summaries of rides actually accepted in the ride app are stored in your protected Ride History. Missed, skipped or expired offers are never recorded. Raw screen frames are never added to ordinary history records.",
     "Location Privacy: Location filter preferences stay under your account settings, and location is never continuously tracked or sold.",
     "Payments: All plan payments are processed via Razorpay on our website in Chrome Custom Tabs. Azvi never collects or stores card, UPI PIN, or banking credentials, and disables screen reading around payment flows."
 )

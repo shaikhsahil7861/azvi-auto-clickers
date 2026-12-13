@@ -124,7 +124,7 @@ fun RideFiltersScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Fresh install starts with Rapido ON. Enable additional apps below.",
+                    text = "Fresh install starts with Rapido ON. Enable additional apps below. Azvi alerts you. You confirm the ride.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -142,7 +142,7 @@ fun RideFiltersScreen(
                             Text(platform.displayName, style = MaterialTheme.typography.bodyLarge)
                             if (platform == RidePlatform.BHARAT_TAXI) {
                                 Text(
-                                    text = "Use Teach Accept to map Accept button if needed",
+                                    text = "Alert only — you tap Accept in the app yourself",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -435,7 +435,7 @@ fun RideFiltersScreen(
                         Column {
                             Text("Azvi Helper", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Set up Helper to enable smooth gesture assistance",
+                                text = "Helper status for reliable ride alerts",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

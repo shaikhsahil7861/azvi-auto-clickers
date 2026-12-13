@@ -36,15 +36,18 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Foreground overlay service: floating quick-action bubble + the heads-up
- * driver-confirm prompt.
+ * Foreground overlay service: floating quick-action bubble + the
+ * FULL-SCREEN ride alert (ALERT + DRIVER CONFIRM MODE).
  *
- * When a rule-matching offer is detected in a ride app, the confirm prompt
- * appears instantly ON TOP of that app (huge one-thumb Confirm button,
- * fare/distance readable at a glance) with a strong sound + vibration
- * alert, waking the screen if needed. The prompt stays until the driver
- * taps Confirm or Skip, or the offer expires. Nothing is ever accepted
- * without the driver's own Confirm tap.
+ * When a rule-matching offer is detected in a ride app, the alert
+ * covers the whole screen instantly: loud alarm + strong vibration
+ * (Settings toggles), screen wake, fare / Rs-per-km / pickup distance /
+ * drop area in very large text, and two big buttons — CONFIRM (green)
+ * and SKIP (grey). CONFIRM only brings the ride app to the foreground
+ * so the driver taps Accept himself; Azvi never taps Accept or any
+ * button inside a ride app. SKIP dismisses and monitoring resumes.
+ * The alert auto-dismisses when the offer expires or is taken.
+ * Azvi alerts you. You confirm the ride.
  */
 class AzviOverlayService : Service() {
 
@@ -124,7 +127,11 @@ class AzviOverlayService : Service() {
                     alerter.stop()
                 } else if (offer.offerId != promptOfferId) {
                     showPrompt(offer)
-                    alerter.start(serviceScope)
+                    alerter.start(
+                        scope = serviceScope,
+                        soundEnabled = RideControlCoordinator.alertSoundEnabled,
+                        vibrationEnabled = RideControlCoordinator.alertVibrationEnabled
+                    )
                     schedulePromptTimeout(offer.offerId)
                 }
             }
@@ -145,7 +152,7 @@ class AzviOverlayService : Service() {
     }
 
     // ------------------------------------------------------------------
-    // Heads-up confirm prompt (over the ride app)
+    // Full-screen ride alert (over the ride app)
     // ------------------------------------------------------------------
 
     private fun showPrompt(offer: ParsedRideOffer) {
@@ -162,13 +169,9 @@ class AzviOverlayService : Service() {
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(18))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(24), dp(24), dp(24), dp(24))
             background = GradientDrawable().apply {
-                cornerRadii = floatArrayOf(
-                    dp(24).toFloat(), dp(24).toFloat(),
-                    dp(24).toFloat(), dp(24).toFloat(),
-                    0f, 0f, 0f, 0f
-                )
                 setColor(Color.parseColor("#F70C152E"))
                 setStroke(dp(2), Color.parseColor("#00D4FF"))
             }
@@ -177,8 +180,15 @@ class AzviOverlayService : Service() {
         container.addView(TextView(this).apply {
             text = "${strings.confirmRidePromptTitle} · ${offer.platform.displayName} ${offer.rideType}"
             setTextColor(Color.parseColor("#00D4FF"))
-            textSize = 17f
+            textSize = 22f
             setTypeface(typeface, Typeface.BOLD)
+        })
+
+        container.addView(TextView(this).apply {
+            text = strings.alertTagline
+            setTextColor(Color.parseColor("#9CB0D9"))
+            textSize = 16f
+            setPadding(0, dp(4), 0, 0)
         })
 
         // Fare row: huge effective fare, ₹/km + trip distance beside it.
@@ -196,7 +206,7 @@ class AzviOverlayService : Service() {
         fareColumn.addView(TextView(this).apply {
             text = "₹${offer.effectiveFareRupees.toInt()}"
             setTextColor(Color.parseColor("#10E8A0"))
-            textSize = 46f
+            textSize = 72f
             setTypeface(typeface, Typeface.BOLD)
         })
         if (offer.addOnFareRupees > 0.0) {
@@ -214,7 +224,7 @@ class AzviOverlayService : Service() {
         rateColumn.addView(TextView(this).apply {
             text = "₹${offer.rsPerKm}/km"
             setTextColor(Color.parseColor("#F2F6FF"))
-            textSize = 24f
+            textSize = 36f
             setTypeface(typeface, Typeface.BOLD)
         })
         rateColumn.addView(TextView(this).apply {
@@ -230,7 +240,7 @@ class AzviOverlayService : Service() {
             text = "Pickup ${offer.pickupKm} km   ·   Trip ${offer.tripKm} km" +
                 if (offer.estimatedMinutes > 0) "   ·   ${offer.estimatedMinutes} min" else ""
             setTextColor(Color.parseColor("#F2F6FF"))
-            textSize = 19f
+            textSize = 30f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(0, dp(8), 0, 0)
         })
@@ -242,34 +252,39 @@ class AzviOverlayService : Service() {
                     if (offer.pickupArea.isNotBlank() && offer.dropArea.isNotBlank()) append("\n")
                     if (offer.dropArea.isNotBlank()) append("Drop: ${offer.dropArea}")
                 }
-                setTextColor(Color.parseColor("#9CB0D9"))
-                textSize = 15f
+                setTextColor(Color.parseColor("#F2F6FF"))
+                textSize = 24f
                 maxLines = 3
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, dp(4), 0, 0)
             })
         }
 
-        // HUGE one-thumb Confirm — the only way a ride gets accepted.
+        // HUGE green CONFIRM: brings the ride app to the foreground so
+        // the driver taps Accept himself. Azvi never taps Accept.
         val confirmButton = TextView(this).apply {
             text = strings.confirmRideButton
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#04241A"))
-            textSize = 27f
+            textSize = 34f
             setTypeface(typeface, Typeface.BOLD)
             background = GradientDrawable().apply {
                 cornerRadius = dp(20).toFloat()
                 setColor(Color.parseColor("#10E8A0"))
             }
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(104)
-            ).apply { setMargins(0, dp(16), 0, 0) }
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(120)
+            ).apply { setMargins(0, dp(20), 0, 0) }
             setOnClickListener {
-                // Remove the prompt FIRST so the Accept tap lands in the
-                // ride app, then confirm — one tap, no extra steps.
+                // Dismiss the alert, mark the offer awaiting acceptance,
+                // and bring the ride app to the foreground. The driver
+                // taps Accept himself — Azvi taps nothing in the ride app.
                 hidePrompt()
                 alerter.stop()
-                RideControlCoordinator.confirmPendingOffer()
+                val confirmed = RideControlCoordinator.confirmPendingOffer()
+                if (confirmed != null) {
+                    RideAppLauncher.launchRideApp(this@AzviOverlayService, confirmed.platform)
+                }
             }
         }
         container.addView(confirmButton)
@@ -278,15 +293,14 @@ class AzviOverlayService : Service() {
             text = strings.skipRideButton
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#F2F6FF"))
-            textSize = 18f
+            textSize = 24f
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor("#1A2B56"))
-                setStroke(dp(1), Color.parseColor("#243A6E"))
+                setColor(Color.parseColor("#4B5563"))
             }
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(56)
-            ).apply { setMargins(0, dp(10), 0, 0) }
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(76)
+            ).apply { setMargins(0, dp(12), 0, 0) }
             setOnClickListener {
                 hidePrompt()
                 alerter.stop()
@@ -303,7 +317,7 @@ class AzviOverlayService : Service() {
         }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -312,7 +326,7 @@ class AzviOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM
+            gravity = Gravity.CENTER
         }
 
         promptContainer = container
@@ -396,7 +410,7 @@ class AzviOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // Top-left safe placement so it never overlaps bottom Accept buttons in ride apps
+        // Top-left placement so the bubble stays out of the way in ride apps
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -487,7 +501,7 @@ class AzviOverlayService : Service() {
                 "Azvi Monitoring",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Persistent status while confirmation-only ride monitoring is active."
+                description = "Persistent status while ride-alert monitoring is active."
             }
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(channel)
@@ -504,7 +518,7 @@ class AzviOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText("Confirmation-only monitoring active. Tap to manage rules.")
+            .setContentText("Azvi alerts you. You confirm the ride. Tap to manage rules.")
             .setSmallIcon(R.drawable.azvi_logo)
             .setOngoing(true)
             .setContentIntent(pending)
