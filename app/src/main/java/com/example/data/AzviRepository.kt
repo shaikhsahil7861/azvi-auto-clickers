@@ -162,7 +162,9 @@ class AzviRepository(
         userId: String,
         email: String,
         mobile: String?,
-        referredByCode: String?
+        referredByCode: String?,
+        name: String = "",
+        city: String = ""
     ): Result<UserAccountDoc> {
         val docPath = "users/$userId"
         return try {
@@ -178,6 +180,8 @@ class AzviRepository(
                     "shortId" to shortId,
                     "email" to email.take(160),
                     "mobile" to mobile?.trim()?.takeIf { it.isNotBlank() }?.take(20),
+                    "name" to name.trim().takeIf { it.isNotBlank() }?.take(160),
+                    "city" to city.trim().takeIf { it.isNotBlank() }?.take(100),
                     "planTier" to PlanTier.FREE.id,
                     "planActive" to false,
                     "freeRidesUsed" to 0L,
@@ -202,6 +206,8 @@ class AzviRepository(
                 )
                 if (email.isNotBlank()) updates["email"] = email.take(160)
                 if (!mobile.isNullOrBlank()) updates["mobile"] = mobile.trim().take(20)
+                if (name.isNotBlank()) updates["name"] = name.trim().take(160)
+                if (city.isNotBlank()) updates["city"] = city.trim().take(100)
                 val existingRef = snap.getString("referredByCode")
                 val cleanRef = referredByCode?.trim()?.uppercase(Locale.US)?.takeIf { it.length >= 4 }
                 if (existingRef.isNullOrBlank() && cleanRef != null && cleanRef != snap.getString("referralCode")) {

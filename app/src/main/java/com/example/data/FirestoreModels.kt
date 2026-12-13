@@ -14,6 +14,8 @@ data class UserAccountDoc(
     val shortId: String = "",
     val email: String = "",
     val mobile: String? = null,
+    val name: String = "",
+    val city: String = "",
     val planTier: String = "FREE",
     val planActive: Boolean = false,
     val planExpiresAt: Timestamp? = null,

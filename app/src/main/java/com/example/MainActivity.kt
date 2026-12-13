@@ -29,7 +29,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -37,7 +36,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -52,7 +50,6 @@ import androidx.navigation.compose.rememberNavController
 import com.example.data.AppPreferencesRepository
 import com.example.data.AzviRepository
 import com.example.data.SupabaseBridge
-import com.example.data.attemptAutoSignIn
 import com.example.domain.LocalizedStrings
 import com.example.service.RideControlCoordinator
 import com.example.ui.AboutScreen
@@ -117,7 +114,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AzviRootApp() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     val appSettingsViewModel: AppSettingsViewModel = viewModel(
         factory = viewModelFactory {
@@ -143,22 +139,18 @@ fun AzviRootApp() {
 
     LaunchedEffect(Unit) {
         appSettingsViewModel.refreshPermissions(context)
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = CredentialManager.create(context),
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-            onUnauthenticated = {},
-            scope = scope
-        )
+        // No auto sign-in attempt: returning users are already signed in
+        // (Firebase.auth.currentUser, kept up to date by the AuthStateListener
+        // above); new users fill the Name + Mobile Number + City login form.
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         appSettingsViewModel.refreshPermissions(context)
     }
 
-    var pendingProfileHintEmail by remember { mutableStateOf<String?>(null) }
+    var pendingProfileHintName by remember { mutableStateOf<String?>(null) }
     var pendingProfileHintMobile by remember { mutableStateOf<String?>(null) }
-    var pendingProfileHintReferral by remember { mutableStateOf<String?>(null) }
+    var pendingProfileHintCity by remember { mutableStateOf<String?>(null) }
     var authLegalOverlay by remember { mutableStateOf<String?>(null) }
 
     val layoutDirection = if (localSettings.language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -188,14 +180,12 @@ fun AzviRootApp() {
                     )
                     else -> AuthScreen(
                         strings = strings,
-                        onGoogleSignIn = { emailHint, mobileHint, referralHint, onError, onDone ->
-                            pendingProfileHintEmail = emailHint.takeIf { it.isNotBlank() }
-                            pendingProfileHintMobile = mobileHint
-                            pendingProfileHintReferral = referralHint
-                            appSettingsViewModel.signInWithGoogle(
-                                context = context,
+                        onContinue = { name, mobile, city, onError, onDone ->
+                            pendingProfileHintName = name
+                            pendingProfileHintMobile = mobile
+                            pendingProfileHintCity = city
+                            appSettingsViewModel.signInAnonymously(
                                 onError = onError,
-                                onCancelled = onDone,
                                 onSuccess = {
                                     currentUser = Firebase.auth.currentUser
                                     onDone()
@@ -208,17 +198,21 @@ fun AzviRootApp() {
                 }
             } else {
                 val uid = currentUser!!.uid
-                val userEmail = currentUser?.email.orEmpty().ifBlank { pendingProfileHintEmail.orEmpty() }
+                // No email is collected at login (Name + Mobile Number + City only);
+                // anonymous Firebase users have no email, so this is always "".
+                val userEmail = ""
                 key(uid) {
                     AuthenticatedAzviApp(
                         uid = uid,
                         userEmail = userEmail,
+                        initialName = pendingProfileHintName,
                         initialMobile = pendingProfileHintMobile,
-                        initialReferral = pendingProfileHintReferral,
+                        initialCity = pendingProfileHintCity,
                         appSettingsViewModel = appSettingsViewModel,
                         onClearPendingHints = {
+                            pendingProfileHintName = null
                             pendingProfileHintMobile = null
-                            pendingProfileHintReferral = null
+                            pendingProfileHintCity = null
                         }
                     )
                 }
@@ -231,8 +225,9 @@ fun AzviRootApp() {
 private fun AuthenticatedAzviApp(
     uid: String,
     userEmail: String,
+    initialName: String?,
     initialMobile: String?,
-    initialReferral: String?,
+    initialCity: String?,
     appSettingsViewModel: AppSettingsViewModel,
     onClearPendingHints: () -> Unit
 ) {
@@ -276,8 +271,10 @@ private fun AuthenticatedAzviApp(
         sessionViewModel.initializeAccountProfile(
             email = userEmail,
             mobile = initialMobile,
-            referredByCode = initialReferral,
-            deviceId = deviceId
+            referredByCode = null,
+            deviceId = deviceId,
+            name = initialName.orEmpty(),
+            city = initialCity.orEmpty()
         )
         onClearPendingHints()
     }

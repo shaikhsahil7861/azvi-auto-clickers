@@ -14,7 +14,7 @@ import com.example.data.LocalAppSettings
 import com.example.data.ReferralRecordDoc
 import com.example.data.SupabaseBridge
 import com.example.data.UserAccountDoc
-import com.example.data.onGoogleSignInClicked
+import com.example.data.ensureAnonymousSignIn
 import com.example.data.signOutUser
 import com.example.domain.AcceptSpeed
 import com.example.domain.AppLanguage
@@ -159,20 +159,19 @@ class AppSettingsViewModel(
         context.stopService(Intent(context, AzviOverlayService::class.java))
     }
 
-    fun signInWithGoogle(
-        context: Context,
+    /**
+     * Login is Name + Mobile Number + City (no Google sign-in since v1.5.6).
+     * Signs in anonymously with Firebase so the uid-based flow keeps working;
+     * the profile is saved separately by initializeAccountProfile.
+     */
+    fun signInAnonymously(
         onError: (String) -> Unit,
-        onCancelled: () -> Unit = {},
         onSuccess: () -> Unit = {}
     ) {
-        val cm = CredentialManager.create(context)
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = cm,
+        ensureAnonymousSignIn(
             onAuthSuccess = onSuccess,
             onAuthError = onError,
-            scope = viewModelScope,
-            onAuthCancelled = onCancelled
+            scope = viewModelScope
         )
     }
 
@@ -273,14 +272,18 @@ class DriverSessionViewModel(
         email: String,
         mobile: String?,
         referredByCode: String?,
-        deviceId: String
+        deviceId: String,
+        name: String = "",
+        city: String = ""
     ) {
         viewModelScope.launch {
             val result = repository.ensureUserAccount(
                 userId = currentUserId,
                 email = email,
                 mobile = mobile,
-                referredByCode = referredByCode
+                referredByCode = referredByCode,
+                name = name,
+                city = city
             )
             result.onSuccess { account ->
                 prefsRepo.setCachedShortUserId(account.shortId)
