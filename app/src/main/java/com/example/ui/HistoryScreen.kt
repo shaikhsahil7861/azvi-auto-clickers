@@ -29,7 +29,9 @@ import com.example.data.AcceptedRideDoc
 import com.example.domain.AppStrings
 import com.example.viewmodel.UiState
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 @Composable
 fun HistoryScreen(
@@ -122,10 +124,37 @@ fun HistoryScreen(
     }
 }
 
+// v1.5.7: confirmedAt is now a Supabase ISO-8601 string, not a Firestore
+// Timestamp, so the old .toDate() call no longer compiles. Parse the ISO
+// string instead; fall back to the raw value if its format is unexpected.
+private fun parseIsoDate(iso: String): Date? {
+    // PostgREST timestamptz values can carry 6-digit fractions
+    // ("...T11:00:00.123456+00:00"); trim the fraction to milliseconds.
+    val normalised = iso.replace(Regex("\\.(\\d{3})\\d+"), ".$1")
+    // XXX (not X): X drops the minutes of a "+05:30" offset on this JDK.
+    val patterns = arrayOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'"
+    )
+    for (pattern in patterns) {
+        val parsed = runCatching {
+            val format = SimpleDateFormat(pattern, Locale.US)
+            format.timeZone = TimeZone.getTimeZone("UTC")
+            format.parse(normalised)
+        }.getOrNull()
+        if (parsed != null) return parsed
+    }
+    return null
+}
+
 @Composable
 private fun AcceptedRideCard(ride: AcceptedRideDoc) {
-    val dateStr = ride.confirmedAt?.toDate()?.let {
-        SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(it)
+    val dateStr = ride.confirmedAt?.takeIf { it.isNotBlank() }?.let { iso ->
+        parseIsoDate(iso)?.let {
+            SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(it)
+        } ?: iso
     } ?: "Just now"
 
     AzviSectionCard {

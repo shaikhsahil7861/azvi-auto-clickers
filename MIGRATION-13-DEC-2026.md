@@ -76,3 +76,8 @@ Instead the app uses **short polling**:
 - **Anonymous users are permanent rows** in `auth.users` — every install creates one. That is how Supabase anonymous sign-in works; the dashboard Security Advisor flags it (lint 0012).
 - **Not verified on a real phone / no APK built here.** Build in Android Studio with a `.env` containing the real Supabase values, then test: fresh install → Name/Mobile/City → Continue → Home; relaunch → straight in; `public.users` shows the new row; a confirmed ride appears in History; a website plan activation appears within ~30 s.
 - The old Firebase login fix notes in `LOGIN-FIX-12-DEC-2026.md` describe v1.5.6 and are superseded by this file for v1.5.7.
+
+## Fix after the first CI build (13 Dec 2026, ~17:20 IST)
+- CI run 49105260480 (build #6) **FAILED** at `:app:compileDebugKotlin`: `HistoryScreen.kt:127` — `Unresolved reference 'toDate' on receiver of type 'String'`. One Firestore leftover: `confirmedAt` is now a Supabase ISO-8601 string, not a Firestore Timestamp, so `.toDate()` no longer exists.
+- Fix: `HistoryScreen.kt` now parses the ISO string with `SimpleDateFormat` (patterns `...SSSXXX` / `...XXX` — `XXX`, not `X`, because `X` drops the minutes of a `+05:30` offset; 6-digit fractions are trimmed to milliseconds first). Unparseable value falls back to the raw string; blank/null still shows "Just now". Verified against sample timestamps in a standalone Java harness (UTC, Z, +05:30, 6-digit fraction, garbage).
+- This was the only `toDate` / `Timestamp` reference left in the source. After pushing this file, CI re-runs automatically; a green run produces the `azvi-debug-apk` artifact.
