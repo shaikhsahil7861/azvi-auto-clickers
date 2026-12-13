@@ -8,24 +8,36 @@ import android.os.Build
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import com.example.domain.AcceptSpeed
 import com.example.domain.DebugOfferLogEntry
 import com.example.domain.ParsedRideOffer
 import com.example.domain.RideOfferEvaluator
 import com.example.domain.RideOfferParser
 import com.example.domain.RidePlatform
-import kotlin.random.Random
+import com.example.domain.shouldAnalyzeScreen
+import com.example.domain.shouldExpireFromScreen
 
 /**
  * Confirmation-only AccessibilityService.
- * Reads visible offer cards on supported ride platforms, evaluates rules on the effective fare,
- * and presents a driver-confirmation prompt.
- * NEVER taps Accept automatically without explicit driver confirmation.
+ * Reads visible offer cards on supported ride platforms, evaluates rules on
+ * the effective fare, and presents a driver-confirmation prompt instantly.
+ * NEVER taps Accept automatically — the Accept tap happens only inside
+ * [performDriverConfirmedAcceptTap], which runs only after the driver
+ * personally taps Confirm on the Azvi prompt.
  */
 class AzviAccessibilityService : AccessibilityService() {
 
     private var lastAnalyzedSignature: String = ""
     private var lastAnalyzedAtMs: Long = 0L
+
+    // Accept target cached at detection time so the driver's Confirm tap
+    // acts immediately, with no tree walk in between.
+    private var cachedAcceptNode: AccessibilityNodeInfo? = null
+    private var cachedAcceptBounds: Rect? = null
+    private var cachedForOfferId: String? = null
+
+    // Screen-expiry tracking for the pending prompt.
+    private var screenMissCount: Int = 0
+    private var firstScreenMissAtMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -38,6 +50,7 @@ class AzviAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         RideControlCoordinator.updateAccessibilityConnected(false)
         RideControlCoordinator.onDriverConfirmTapAction = null
+        clearCachedAcceptTarget()
         super.onDestroy()
     }
 
@@ -65,13 +78,18 @@ class AzviAccessibilityService : AccessibilityService() {
 
         val now = System.currentTimeMillis()
         val signature = "${platform.id}:${visibleText.hashCode()}"
-        if (signature == lastAnalyzedSignature && now - lastAnalyzedAtMs < 1200L) {
+        if (!shouldAnalyzeScreen(signature, lastAnalyzedSignature, lastAnalyzedAtMs, now)) {
             return
         }
         lastAnalyzedSignature = signature
         lastAnalyzedAtMs = now
 
-        val parsed = RideOfferParser.parseOffer(visibleText, platform) ?: return
+        val parsed = RideOfferParser.parseOffer(visibleText, platform)
+
+        // Prompt expiry: the pending offer left this platform's screen.
+        trackPendingOfferOnScreen(platform, parsed, now)
+
+        if (parsed == null) return
         val result = RideOfferEvaluator.evaluate(
             offer = parsed,
             filter = filter,
@@ -96,83 +114,143 @@ class AzviAccessibilityService : AccessibilityService() {
         )
 
         if (result.matches) {
-            // Show driver-confirm prompt; NEVER tap Accept without driver confirmation
-            RideControlCoordinator.publishMatchingOfferForDriverConfirmation(parsed)
+            // Cache the Accept target NOW so Confirm acts with no delay,
+            // then show the driver-confirm prompt. NEVER tap Accept here.
+            val published = RideControlCoordinator
+                .publishMatchingOfferForDriverConfirmation(parsed)
+            val pendingId = RideControlCoordinator.pendingConfirmationOffer.value?.offerId
+            if (published || pendingId == parsed.offerId) {
+                cacheAcceptTarget(root, parsed.offerId)
+            }
         }
     }
 
+    private fun trackPendingOfferOnScreen(
+        platform: RidePlatform,
+        parsed: ParsedRideOffer?,
+        nowMs: Long
+    ) {
+        val pending = RideControlCoordinator.pendingConfirmationOffer.value
+        if (pending == null || pending.platform != platform) {
+            screenMissCount = 0
+            firstScreenMissAtMs = 0L
+            return
+        }
+        if (parsed != null && parsed.offerId == pending.offerId) {
+            screenMissCount = 0
+            firstScreenMissAtMs = 0L
+            return
+        }
+        if (screenMissCount == 0) {
+            firstScreenMissAtMs = nowMs
+        }
+        screenMissCount++
+        if (shouldExpireFromScreen(screenMissCount, firstScreenMissAtMs, nowMs)) {
+            // Offer gone (taken/expired): prompt disappears, nothing recorded.
+            RideControlCoordinator.expirePendingOffer()
+            clearCachedAcceptTarget()
+            screenMissCount = 0
+            firstScreenMissAtMs = 0L
+        }
+    }
+
+    private fun cacheAcceptTarget(root: AccessibilityNodeInfo, offerId: String) {
+        val node = findAcceptButtonNode(root)
+        cachedAcceptNode = node
+        cachedForOfferId = offerId
+        cachedAcceptBounds = node?.let {
+            Rect().also { bounds -> it.getBoundsInScreen(bounds) }
+                .takeIf { bounds -> !bounds.isEmpty }
+        }
+    }
+
+    private fun clearCachedAcceptTarget() {
+        cachedAcceptNode = null
+        cachedAcceptBounds = null
+        cachedForOfferId = null
+    }
+
     /**
-     * Executed ONLY after the driver explicitly confirms the alert.
+     * Executed ONLY after the driver explicitly taps Confirm on the prompt.
+     * One tap, immediate Accept action — no dialogs or steps in between.
      */
     private fun performDriverConfirmedAcceptTap(offer: ParsedRideOffer): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val acceptNode = findAcceptButtonNode(root)
-        if (acceptNode != null) {
-            val clicked = acceptNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            if (clicked) return true
-
-            val bounds = Rect()
-            acceptNode.getBoundsInScreen(bounds)
-            if (!bounds.isEmpty) {
-                return dispatchConfirmedGesture(
-                    bounds.exactCenterX(),
-                    bounds.exactCenterY(),
-                    RideControlCoordinator.currentAcceptSpeed,
-                    RideControlCoordinator.currentSafeMode
-                )
+        // 1) Cached Accept node from detection time — fastest path.
+        if (cachedForOfferId == offer.offerId) {
+            val node = cachedAcceptNode
+            if (node != null && runCatching { node.refresh() }.getOrDefault(false) &&
+                node.isClickable &&
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ) {
+                clearCachedAcceptTarget()
+                return true
             }
         }
 
-        // Fallback to Teach Accept configured X/Y % coordinates if present
+        // 2) Fresh lookup in the current window.
+        val root = rootInActiveWindow
+        if (root != null) {
+            val acceptNode = findAcceptButtonNode(root)
+            if (acceptNode != null &&
+                acceptNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ) {
+                clearCachedAcceptTarget()
+                return true
+            }
+            if (acceptNode != null) {
+                val bounds = Rect()
+                acceptNode.getBoundsInScreen(bounds)
+                if (!bounds.isEmpty &&
+                    dispatchConfirmedGesture(bounds.exactCenterX(), bounds.exactCenterY())
+                ) {
+                    clearCachedAcceptTarget()
+                    return true
+                }
+            }
+        }
+
+        // 3) Cached Accept bounds from detection time.
+        val cachedBounds = cachedAcceptBounds
+        if (cachedForOfferId == offer.offerId && cachedBounds != null &&
+            dispatchConfirmedGesture(
+                cachedBounds.exactCenterX(),
+                cachedBounds.exactCenterY()
+            )
+        ) {
+            clearCachedAcceptTarget()
+            return true
+        }
+
+        // 4) Teach Accept configured X/Y % coordinates, if the driver set them.
         val teachPoint = RideControlCoordinator.currentTeachPoints[offer.platform]
         if (teachPoint != null && teachPoint.isConfigured) {
             val dm = resources.displayMetrics
             val x = (teachPoint.xPercent / 100f) * dm.widthPixels
             val y = (teachPoint.yPercent / 100f) * dm.heightPixels
-            return dispatchConfirmedGesture(
-                x,
-                y,
-                RideControlCoordinator.currentAcceptSpeed,
-                RideControlCoordinator.currentSafeMode
-            )
+            clearCachedAcceptTarget()
+            return dispatchConfirmedGesture(x, y)
         }
+        clearCachedAcceptTarget()
         return false
     }
 
-    private fun dispatchConfirmedGesture(
-        x: Float,
-        y: Float,
-        speed: AcceptSpeed,
-        safeMode: Boolean
-    ): Boolean {
+    private fun dispatchConfirmedGesture(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
-        val jitterX = if (safeMode) Random.nextFloat() * 6f - 3f else 0f
-        val jitterY = if (safeMode) Random.nextFloat() * 6f - 3f else 0f
-        val targetX = (x + jitterX).coerceAtLeast(1f)
-        val targetY = (y + jitterY).coerceAtLeast(1f)
-
-        val durationMs = when (speed) {
-            AcceptSpeed.SAFE -> 140L
-            AcceptSpeed.NORMAL -> 95L
-            AcceptSpeed.FAST -> 65L
-        }
-
         val path = Path().apply {
-            moveTo(targetX, targetY)
-            if (safeMode) {
-                lineTo(targetX + 1.5f, targetY + 1.5f)
-            }
+            moveTo(x.coerceAtLeast(1f), y.coerceAtLeast(1f))
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, TAP_STROKE_MS))
             .build()
         return dispatchGesture(gesture, null, null)
     }
 
     private fun collectVisibleText(node: AccessibilityNodeInfo): String {
         val sb = StringBuilder()
+        var visited = 0
         fun walk(current: AccessibilityNodeInfo?) {
-            if (current == null) return
+            if (current == null || visited >= MAX_NODES_VISITED) return
+            visited++
             current.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 sb.append(it).append('\n')
             }
@@ -206,5 +284,11 @@ class AzviAccessibilityService : AccessibilityService() {
 
     private companion object {
         const val TAG = "AzviAccessibility"
+
+        /** Short single tap stroke for the driver-confirmed Accept tap. */
+        const val TAP_STROKE_MS = 40L
+
+        /** Bounds worst-case screen-read latency on huge view trees. */
+        const val MAX_NODES_VISITED = 600
     }
 }

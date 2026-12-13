@@ -10,7 +10,13 @@ import com.example.domain.isValidUtr
 import com.example.domain.parseIsoMillis
 import com.example.domain.planLabel
 import com.example.domain.rulesSummary
+import com.example.domain.PROMPT_DISMISS_COOLDOWN_MS
+import com.example.domain.PROMPT_TIMEOUT_MS
+import com.example.domain.isPromptTimedOut
 import com.example.domain.scannerAmountText
+import com.example.domain.shouldAnalyzeScreen
+import com.example.domain.shouldExpireFromScreen
+import com.example.domain.shouldPublishOffer
 import com.example.domain.todayStats
 import com.example.domain.utrSubmitLabel
 import org.junit.Assert.assertEquals
@@ -172,5 +178,139 @@ class UiLogicTests {
         val payment = paymentFromRow(mapOf("utr" to "123456789012"))
         assertEquals("pending", payment.status)
         assertEquals(0, payment.amountRupees)
+    }
+
+    // --- Confirm-prompt gating (confirmation-only, instant prompt) ---
+
+    @Test
+    fun `matching offer publishes instantly when nothing is pending`() {
+        assertTrue(
+            shouldPublishOffer(
+                offerId = "offer-1",
+                pendingOfferId = null,
+                dismissedOfferId = null,
+                dismissedAtMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+    }
+
+    @Test
+    fun `same offer never re-prompts while already pending`() {
+        assertFalse(
+            shouldPublishOffer(
+                offerId = "offer-1",
+                pendingOfferId = "offer-1",
+                dismissedOfferId = null,
+                dismissedAtMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+    }
+
+    @Test
+    fun `first pending offer wins over later offers`() {
+        assertFalse(
+            shouldPublishOffer(
+                offerId = "offer-2",
+                pendingOfferId = "offer-1",
+                dismissedOfferId = null,
+                dismissedAtMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+    }
+
+    @Test
+    fun `skipped offer stays suppressed during cooldown then may prompt`() {
+        val dismissedAt = 10_000L
+        assertFalse(
+            shouldPublishOffer(
+                offerId = "offer-1",
+                pendingOfferId = null,
+                dismissedOfferId = "offer-1",
+                dismissedAtMs = dismissedAt,
+                nowMs = dismissedAt + PROMPT_DISMISS_COOLDOWN_MS - 1
+            )
+        )
+        assertTrue(
+            shouldPublishOffer(
+                offerId = "offer-1",
+                pendingOfferId = null,
+                dismissedOfferId = "offer-1",
+                dismissedAtMs = dismissedAt,
+                nowMs = dismissedAt + PROMPT_DISMISS_COOLDOWN_MS
+            )
+        )
+        // A different offer is never blocked by the skip cooldown.
+        assertTrue(
+            shouldPublishOffer(
+                offerId = "offer-2",
+                pendingOfferId = null,
+                dismissedOfferId = "offer-1",
+                dismissedAtMs = dismissedAt,
+                nowMs = dismissedAt + 1
+            )
+        )
+    }
+
+    @Test
+    fun `blank offer id never prompts`() {
+        assertFalse(
+            shouldPublishOffer(
+                offerId = "",
+                pendingOfferId = null,
+                dismissedOfferId = null,
+                dismissedAtMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+    }
+
+    @Test
+    fun `prompt hard timeout expires stale prompt only`() {
+        assertFalse(isPromptTimedOut(pendingSinceMs = 0L, nowMs = 999_999L))
+        assertFalse(isPromptTimedOut(pendingSinceMs = 10_000L, nowMs = 10_000L + PROMPT_TIMEOUT_MS - 1))
+        assertTrue(isPromptTimedOut(pendingSinceMs = 10_000L, nowMs = 10_000L + PROMPT_TIMEOUT_MS))
+    }
+
+    @Test
+    fun `screen expiry needs repeated misses across the grace window`() {
+        // One missed parse (card animation) never expires the prompt.
+        assertFalse(shouldExpireFromScreen(consecutiveMisses = 1, firstMissAtMs = 10_000L, nowMs = 20_000L))
+        // Two misses too close together: still within grace.
+        assertFalse(shouldExpireFromScreen(consecutiveMisses = 2, firstMissAtMs = 10_000L, nowMs = 10_500L))
+        // Two misses spanning the grace window: offer is gone.
+        assertTrue(shouldExpireFromScreen(consecutiveMisses = 2, firstMissAtMs = 10_000L, nowMs = 10_900L))
+        assertTrue(shouldExpireFromScreen(consecutiveMisses = 5, firstMissAtMs = 10_000L, nowMs = 12_000L))
+    }
+
+    @Test
+    fun `identical screen text dedupes briefly, new text analyzes instantly`() {
+        assertFalse(
+            shouldAnalyzeScreen(
+                signature = "RAPIDO:123",
+                lastSignature = "RAPIDO:123",
+                lastAnalyzedAtMs = 10_000L,
+                nowMs = 10_100L
+            )
+        )
+        assertTrue(
+            shouldAnalyzeScreen(
+                signature = "RAPIDO:123",
+                lastSignature = "RAPIDO:123",
+                lastAnalyzedAtMs = 10_000L,
+                nowMs = 10_300L
+            )
+        )
+        // A new offer changes the text: analyze with zero added delay.
+        assertTrue(
+            shouldAnalyzeScreen(
+                signature = "RAPIDO:456",
+                lastSignature = "RAPIDO:123",
+                lastAnalyzedAtMs = 10_000L,
+                nowMs = 10_001L
+            )
+        )
     }
 }

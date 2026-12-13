@@ -348,7 +348,7 @@ fun RideConfirmationDialog(
             Button(
                 onClick = onConfirm,
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 72.dp)
                     .pulseWhile(active = true, maxScale = 1.06f)
                     .testTag("confirm_ride_button"),
                 colors = ButtonDefaults.buttonColors(

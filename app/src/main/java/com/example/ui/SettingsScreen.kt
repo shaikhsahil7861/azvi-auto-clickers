@@ -36,7 +36,6 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -65,7 +64,6 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.LocalAppSettings
 import com.example.data.UserAccountDoc
-import com.example.domain.AcceptSpeed
 import com.example.domain.AppLanguage
 import com.example.domain.AppStrings
 import com.example.domain.PlanTier
@@ -85,8 +83,6 @@ fun SettingsScreen(
     onOpenFilters: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
-    onSelectAcceptSpeed: (AcceptSpeed) -> Unit,
-    onToggleSafeMode: (Boolean) -> Unit,
     onOpenTeachAccept: () -> Unit,
     onToggleFloatingWidget: (Boolean) -> Unit,
     onChangeWidgetAlpha: (Int) -> Unit,
@@ -99,7 +95,6 @@ fun SettingsScreen(
     val context = LocalContext.current
     var showLanguageSheet by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
-    var showSpeedDialog by remember { mutableStateOf(false) }
     var showVoiceDialog by remember { mutableStateOf(false) }
 
     var problemText by remember { mutableStateOf("") }
@@ -198,41 +193,9 @@ fun SettingsScreen(
             )
         }
 
-        // Driver-Confirmed Tap & Widget Controls
+        // Widget Controls (confirmation-only: no accept-speed or
+        // tap-delay settings — the driver's Confirm tap acts instantly)
         AzviSectionCard {
-            SettingsActionRow(
-                icon = Icons.Filled.Speed,
-                title = "Accept speed",
-                subtitle = "${localSettings.acceptSpeed.label} (driver-confirmed tap only)",
-                onClick = { showSpeedDialog = true },
-                testTag = "settings_accept_speed_row"
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Safe Mode", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = "Make the confirmed tap look human to lower the chance of being flagged. Only affects the driver-confirmed tap.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Switch(
-                    checked = localSettings.safeModeEnabled,
-                    onCheckedChange = onToggleSafeMode,
-                    modifier = Modifier.testTag("settings_safe_mode_switch")
-                )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
             SettingsActionRow(
                 icon = Icons.Filled.GpsFixed,
                 title = "Teach Accept button",
@@ -534,36 +497,6 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showThemeDialog = false }) { Text("Close") }
-            }
-        )
-    }
-
-    if (showSpeedDialog) {
-        AlertDialog(
-            onDismissRequest = { showSpeedDialog = false },
-            title = { Text("Accept speed (Driver-Confirmed Tap)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Applies only after you tap Confirm on a ride alert.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    AcceptSpeed.entries.forEach { speed ->
-                        OutlinedButton(
-                            onClick = {
-                                onSelectAcceptSpeed(speed)
-                                showSpeedDialog = false
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(speed.label)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSpeedDialog = false }) { Text("Close") }
             }
         )
     }

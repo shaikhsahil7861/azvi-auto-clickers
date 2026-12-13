@@ -10,7 +10,6 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.domain.AcceptSpeed
 import com.example.domain.AppLanguage
 import com.example.domain.DebugOfferLogEntry
 import com.example.domain.RideFilterConfig
@@ -28,8 +27,6 @@ data class LocalAppSettings(
     val onboardingCompleted: Boolean = false,
     val language: AppLanguage = AppLanguage.ENGLISH,
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val acceptSpeed: AcceptSpeed = AcceptSpeed.SAFE,
-    val safeModeEnabled: Boolean = true,
     val showFloatingWidget: Boolean = true,
     val widgetIdleAlphaPercent: Int = 50,
     val voiceAssistantEnabled: Boolean = true,
@@ -51,8 +48,6 @@ class AppPreferencesRepository(private val context: Context) {
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val LANGUAGE_CODE = stringPreferencesKey("language_code")
         val THEME_MODE = stringPreferencesKey("theme_mode")
-        val ACCEPT_SPEED = stringPreferencesKey("accept_speed")
-        val SAFE_MODE = booleanPreferencesKey("safe_mode")
         val SHOW_FLOATING_WIDGET = booleanPreferencesKey("show_floating_widget")
         val WIDGET_IDLE_ALPHA = intPreferencesKey("widget_idle_alpha")
         val VOICE_ASSISTANT = booleanPreferencesKey("voice_assistant")
@@ -106,8 +101,6 @@ class AppPreferencesRepository(private val context: Context) {
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.name)
             }.getOrDefault(ThemeMode.DARK),
-            acceptSpeed = AcceptSpeed.fromId(prefs[Keys.ACCEPT_SPEED] ?: "SAFE"),
-            safeModeEnabled = prefs[Keys.SAFE_MODE] ?: true,
             showFloatingWidget = prefs[Keys.SHOW_FLOATING_WIDGET] ?: true,
             widgetIdleAlphaPercent = (prefs[Keys.WIDGET_IDLE_ALPHA] ?: 50).coerceIn(15, 100),
             voiceAssistantEnabled = prefs[Keys.VOICE_ASSISTANT] ?: true,
@@ -132,14 +125,6 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.azviDataStore.edit { it[Keys.THEME_MODE] = mode.name }
-    }
-
-    suspend fun setAcceptSpeed(speed: AcceptSpeed) {
-        context.azviDataStore.edit { it[Keys.ACCEPT_SPEED] = speed.id }
-    }
-
-    suspend fun setSafeModeEnabled(enabled: Boolean) {
-        context.azviDataStore.edit { it[Keys.SAFE_MODE] = enabled }
     }
 
     suspend fun setShowFloatingWidget(show: Boolean) {

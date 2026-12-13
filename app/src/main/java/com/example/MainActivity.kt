@@ -288,6 +288,7 @@ private fun AuthenticatedAzviApp(
     val monitoringRunning by RideControlCoordinator.monitoringRunning.collectAsStateWithLifecycle()
     val helperRunning by RideControlCoordinator.helperRunning.collectAsStateWithLifecycle()
     val pendingOffer by RideControlCoordinator.pendingConfirmationOffer.collectAsStateWithLifecycle()
+    val overlayPromptShowing by RideControlCoordinator.overlayPromptShowing.collectAsStateWithLifecycle()
 
     val account = (accountState as? UiState.Success)?.data
     val payments = (paymentsState as? UiState.Success)?.data.orEmpty()
@@ -516,8 +517,6 @@ private fun AuthenticatedAzviApp(
                         onOpenFilters = { navController.navigate(AzviRoutes.RIDE_FILTERS) },
                         onSelectTheme = { appSettingsViewModel.setThemeMode(it) },
                         onSelectLanguage = { appSettingsViewModel.setLanguage(it) },
-                        onSelectAcceptSpeed = { appSettingsViewModel.setAcceptSpeed(it) },
-                        onToggleSafeMode = { appSettingsViewModel.setSafeMode(it) },
                         onOpenTeachAccept = { navController.navigate(AzviRoutes.TEACH_ACCEPT) },
                         onToggleFloatingWidget = { appSettingsViewModel.setShowFloatingWidget(it, context) },
                         onChangeWidgetAlpha = { appSettingsViewModel.setWidgetIdleAlpha(it) },
@@ -704,13 +703,17 @@ private fun AuthenticatedAzviApp(
         }
     }
 
-    pendingOffer?.let { offer ->
-        RideConfirmationDialog(
-            offer = offer,
-            strings = strings,
-            onConfirm = { sessionViewModel.confirmAndAcceptPendingOffer(account) },
-            onSkip = { sessionViewModel.dismissPendingOffer() }
-        )
+    // In-app fallback prompt — the heads-up overlay prompt over the ride
+    // app is primary; show this only when the overlay is not on screen.
+    if (!overlayPromptShowing) {
+        pendingOffer?.let { offer ->
+            RideConfirmationDialog(
+                offer = offer,
+                strings = strings,
+                onConfirm = { sessionViewModel.confirmAndAcceptPendingOffer() },
+                onSkip = { sessionViewModel.dismissPendingOffer() }
+            )
+        }
     }
 }
 

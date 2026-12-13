@@ -61,16 +61,6 @@ enum class RidePlatform(
     }
 }
 
-enum class AcceptSpeed(val id: String, val label: String) {
-    SAFE("SAFE", "Safe"),
-    NORMAL("NORMAL", "Normal"),
-    FAST("FAST", "Fast");
-
-    companion object {
-        fun fromId(id: String): AcceptSpeed = entries.firstOrNull { it.id == id } ?: SAFE
-    }
-}
-
 enum class PlanTier(
     val id: String,
     val title: String,

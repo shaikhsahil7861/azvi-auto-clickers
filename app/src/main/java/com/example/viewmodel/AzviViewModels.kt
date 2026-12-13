@@ -19,9 +19,9 @@ import com.example.data.SupabaseBridge
 import com.example.data.UserAccountDoc
 import com.example.data.ensureAnonymousSignIn
 import com.example.data.signOutUser
-import com.example.domain.AcceptSpeed
 import com.example.domain.AppLanguage
 import com.example.domain.DebugOfferLogEntry
+import com.example.domain.LocalizedStrings
 import com.example.domain.LocationFilterConfig
 import com.example.domain.ParsedRideOffer
 import com.example.domain.PlanTier
@@ -70,8 +70,9 @@ class AppSettingsViewModel(
             prefsRepo.settingsFlow.collect { local ->
                 RideControlCoordinator.currentRideFilter = local.rideFilterConfig
                 RideControlCoordinator.currentTeachPoints = local.teachAcceptPoints
-                RideControlCoordinator.currentAcceptSpeed = local.acceptSpeed
-                RideControlCoordinator.currentSafeMode = local.safeModeEnabled
+                RideControlCoordinator.currentStrings =
+                    LocalizedStrings.get(local.language)
+                RideControlCoordinator.updateBubbleVisible(local.showFloatingWidget)
                 RideControlCoordinator.updateWidgetIdleAlphaPercent(local.widgetIdleAlphaPercent)
                 RideControlCoordinator.updateHelperRunning(local.azviHelperConfigured)
             }
@@ -101,20 +102,13 @@ class AppSettingsViewModel(
         viewModelScope.launch { prefsRepo.setThemeMode(mode) }
     }
 
-    fun setAcceptSpeed(speed: AcceptSpeed) {
-        viewModelScope.launch { prefsRepo.setAcceptSpeed(speed) }
-    }
-
-    fun setSafeMode(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setSafeModeEnabled(enabled) }
-    }
-
     fun setShowFloatingWidget(show: Boolean, context: Context) {
         viewModelScope.launch {
             prefsRepo.setShowFloatingWidget(show)
-            if (!show) {
-                context.stopService(Intent(context, AzviOverlayService::class.java))
-            } else if (RideControlCoordinator.monitoringRunning.value) {
+            // Bubble visibility only — the overlay service keeps running
+            // while monitoring so the confirm prompt can always appear.
+            RideControlCoordinator.updateBubbleVisible(show)
+            if (show && RideControlCoordinator.monitoringRunning.value) {
                 startOverlayService(context)
             }
         }
@@ -280,6 +274,37 @@ class DriverSessionViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    init {
+        // Single recording path for driver-confirmed rides, whether the
+        // driver tapped Confirm on the overlay prompt or the in-app dialog.
+        // History/counters record ONLY when the Accept tap was actually
+        // performed in the ride app; missed/expired offers never reach here.
+        viewModelScope.launch {
+            RideControlCoordinator.confirmedRideEvents.collect { event ->
+                val offer = event.offer
+                if (!event.tapDispatched) {
+                    _statusBanner.value =
+                        "Could not tap Accept in ${offer.platform.displayName}. " +
+                            "Open the ride app and accept manually if the ride is still there."
+                    return@collect
+                }
+                val account = (userAccount.value as? UiState.Success)?.data
+                if (account == null) return@collect
+                val res = repository.recordConfirmedAcceptedRide(
+                    currentUserId, account, offer
+                )
+                prefsRepo.markOfferIdSeen(offer.offerId)
+                res.onSuccess {
+                    _statusBanner.value =
+                        "Accepted ${offer.platform.displayName} Rs ${offer.baseFareRupees.toInt()} (logged to History)"
+                }.onFailure { err ->
+                    _statusBanner.value =
+                        err.localizedMessage ?: "Failed to record accepted ride"
+                }
+            }
+        }
+    }
+
     fun clearBanner() {
         _statusBanner.value = null
     }
@@ -359,7 +384,11 @@ class DriverSessionViewModel(
             repository.setMonitoringEnabled(currentUserId, enabled)
 
             val serviceIntent = Intent(context, AzviOverlayService::class.java)
-            if (enabled && showFloatingWidget) {
+            if (enabled) {
+                // Overlay service runs whenever monitoring is on so the
+                // confirm prompt + alert can appear over the ride app.
+                // The floating bubble itself follows showFloatingWidget.
+                RideControlCoordinator.updateBubbleVisible(showFloatingWidget)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(serviceIntent)
                 } else {
@@ -426,18 +455,13 @@ class DriverSessionViewModel(
         return eval.reason
     }
 
-    fun confirmAndAcceptPendingOffer(account: UserAccountDoc?) {
-        val confirmed = RideControlCoordinator.confirmPendingOffer() ?: return
-        if (account == null) return
-        viewModelScope.launch {
-            val res = repository.recordConfirmedAcceptedRide(currentUserId, account, confirmed)
-            prefsRepo.markOfferIdSeen(confirmed.offerId)
-            res.onSuccess {
-                _statusBanner.value = "Accepted ${confirmed.platform.displayName} Rs ${confirmed.baseFareRupees.toInt()} (logged to History)"
-            }.onFailure { err ->
-                _statusBanner.value = err.localizedMessage ?: "Failed to record accepted ride"
-            }
-        }
+    /**
+     * Driver tapped Confirm on the in-app dialog. The Accept tap + History
+     * recording happen through RideControlCoordinator (same path as the
+     * overlay prompt) — one tap, no extra steps.
+     */
+    fun confirmAndAcceptPendingOffer() {
+        RideControlCoordinator.confirmPendingOffer()
     }
 
     fun dismissPendingOffer() {
