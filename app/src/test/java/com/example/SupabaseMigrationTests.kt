@@ -186,7 +186,7 @@ class SupabaseMigrationTests {
     }
 
     @Test
-    fun `userUpsertPayload keys a new row on auth uid with safe defaults`() {
+    fun `userUpsertPayload keys a new row on auth uid with profile columns only`() {
         val payload = userUpsertPayload(
             uid = "uid-1", shortId = "AZVIUID1X", name = "Sahil",
             mobile = "9423466908", city = "Latur", email = "", referredByCode = "AZVIB9D1FD"
@@ -194,13 +194,21 @@ class SupabaseMigrationTests {
         assertEquals("uid-1", payload["id"])
         assertEquals("AZVIUID1X", payload["short_id"])
         assertEquals("AZVIUID1X", payload["ref_code"])
-        assertEquals("FREE", payload["plan_tier"])
-        assertEquals(false, payload["plan_active"])
-        assertEquals(0, payload["free_rides_used"])
         assertEquals("AZVIB9D1FD", payload["referred_by_code"])
         assertEquals("9423466908", payload["mobile"])
         // No email is collected at login, so none is sent.
         assertFalse(payload.containsKey("email"))
+        // Plan / counter / timestamp columns are NEVER sent: role
+        // `authenticated` may not insert them (42501 on 13 Dec 2026);
+        // DB defaults + the users_guard trigger own those values.
+        listOf(
+            "plan_tier", "plan_active", "free_rides_used",
+            "bonus_rides_available", "bonus_rides_used",
+            "daily_accepted_count", "daily_accepted_date",
+            "created_at", "updated_at"
+        ).forEach { column ->
+            assertFalse("payload must not send $column", payload.containsKey(column))
+        }
     }
 
     @Test

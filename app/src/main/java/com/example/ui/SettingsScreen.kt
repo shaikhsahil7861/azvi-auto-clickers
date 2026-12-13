@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
@@ -79,6 +80,7 @@ fun SettingsScreen(
     email: String,
     localSettings: LocalAppSettings,
     monitoringRunning: Boolean,
+    onOpenProfile: () -> Unit,
     onOpenPlans: () -> Unit,
     onOpenFilters: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
@@ -138,8 +140,13 @@ fun SettingsScreen(
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.height(4.dp))
+            // Login is Name + Mobile + City (no email), so show those here.
             Text(
-                text = email.ifBlank { account?.email.orEmpty() },
+                text = listOfNotNull(
+                    account?.name?.takeIf { it.isNotBlank() },
+                    account?.mobile?.takeIf { it.isNotBlank() },
+                    account?.city?.takeIf { it.isNotBlank() }
+                ).joinToString(" · ").ifBlank { email },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
@@ -147,6 +154,17 @@ fun SettingsScreen(
 
         // Main Settings Rows
         AzviSectionCard {
+            SettingsActionRow(
+                icon = Icons.Filled.Person,
+                title = strings.profileTitle,
+                subtitle = listOfNotNull(
+                    account?.name?.takeIf { it.isNotBlank() },
+                    account?.mobile?.takeIf { it.isNotBlank() }
+                ).joinToString(" · ").ifBlank { strings.profileTitle },
+                onClick = onOpenProfile,
+                testTag = "settings_profile_row"
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SettingsActionRow(
                 icon = Icons.Filled.CreditCard,
                 title = "Plan & Payments",

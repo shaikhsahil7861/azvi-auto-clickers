@@ -11,6 +11,7 @@ import com.example.data.AcceptedRideDoc
 import com.example.data.AppPreferencesRepository
 import com.example.data.AzviRepository
 import com.example.data.LocalAppSettings
+import com.example.data.PaymentDoc
 import com.example.data.ReferralRecordDoc
 import com.example.data.SharedPreferencesSessionStore
 import com.example.data.SupabaseAuthClient
@@ -182,7 +183,7 @@ class AppSettingsViewModel(
         )
     }
 
-    fun signOut(context: Context) {
+    fun signOut(context: Context, onComplete: () -> Unit = {}) {
         RideControlCoordinator.updateMonitoringRunning(false)
         stopOverlayService(context)
         val appContext = context.applicationContext
@@ -190,7 +191,8 @@ class AppSettingsViewModel(
             context = appContext,
             sessionStore = SharedPreferencesSessionStore(appContext),
             authClient = SupabaseAuthClient(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY),
-            scope = viewModelScope
+            scope = viewModelScope,
+            onSignOutComplete = onComplete
         )
     }
 }
@@ -239,6 +241,20 @@ class DriverSessionViewModel(
             if (error is CancellationException) throw error
             Log.w(TAG, "Error observing referrals", error)
             emit(UiState.Error(error.message ?: "Failed to load referrals"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    /** The driver's own UTR submissions (pending/approved/rejected), newest first. */
+    val payments: StateFlow<UiState<List<PaymentDoc>>> = repository.observePayments(currentUserId)
+        .map<List<PaymentDoc>, UiState<List<PaymentDoc>>> { UiState.Success(it) }
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing payments", error)
+            emit(UiState.Error(error.message ?: "Failed to load payments"))
         }
         .stateIn(
             scope = viewModelScope,
@@ -426,6 +442,36 @@ class DriverSessionViewModel(
 
     fun dismissPendingOffer() {
         RideControlCoordinator.dismissPendingOffer()
+    }
+
+    /**
+     * UTR Daalo: records the driver's UPI payment (12-digit UTR + plan +
+     * amount) in public.payments with status "pending". The plan turns on
+     * after backend verification. onResult(true, null) on success.
+     */
+    fun submitUtr(utr: String, plan: PlanTier, onResult: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            val res = repository.submitPaymentUtr(currentUserId, utr, plan, plan.priceRupees)
+            res.onSuccess {
+                repository.requestRefresh()
+                onResult(true, null)
+            }.onFailure { err ->
+                onResult(false, err.localizedMessage ?: "Could not submit UTR. Check internet and try again.")
+            }
+        }
+    }
+
+    /** Profile screen Save: name / mobile / city. onResult(true, null) on success. */
+    fun updateProfile(name: String, mobile: String, city: String, onResult: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            val res = repository.updateProfile(currentUserId, name, mobile, city)
+            res.onSuccess {
+                repository.requestRefresh()
+                onResult(true, null)
+            }.onFailure { err ->
+                onResult(false, err.localizedMessage ?: "Could not save profile. Check internet and try again.")
+            }
+        }
     }
 
     private companion object {

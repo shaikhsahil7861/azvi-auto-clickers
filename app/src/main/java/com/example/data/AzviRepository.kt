@@ -266,6 +266,50 @@ class AzviRepository(
         }
     }
 
+    /** The driver's own UTR submissions, newest first (pending/approved/rejected). */
+    fun observePayments(userId: String): Flow<List<PaymentDoc>> = pollingFlow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        try {
+            bridge.fetchPaymentRows(uid).map { paymentFromRow(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleSupabaseError(e, OperationType.LIST, "payments?user_id=$uid")
+            throw e
+        }
+    }
+
+    /** Profile screen Save: patches name/mobile/city on the driver's users row. */
+    suspend fun updateProfile(
+        userId: String,
+        name: String,
+        mobile: String,
+        city: String
+    ): Result<Unit> {
+        val docPath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user changed" }
+            require(name.trim().length >= 2) { "Please enter your name" }
+            require(mobile.filter { it.isDigit() }.length >= 10) { "Please enter a valid mobile number" }
+            require(city.trim().isNotEmpty()) { "Please enter your city" }
+            bridge.patchUserRow(
+                uid,
+                userPatchPayload(
+                    name = name.trim(), mobile = mobile.trim(), city = city.trim(),
+                    email = null, referredByCode = null
+                )
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleSupabaseError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun applyFriendReferralCode(
         userId: String,
         currentCode: String,

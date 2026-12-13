@@ -1,10 +1,6 @@
 package com.example.ui
 
-import android.Manifest
-import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,11 +29,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AccessibilityNew
-import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -62,37 +57,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.R
 import com.example.domain.AppLanguage
 import com.example.domain.AppStrings
-import com.example.service.PermissionSnapshot
-import com.example.service.PermissionStatusHelper
 
+/**
+ * Starting flow (v1.5.7 UI port): 3 intro slides → language selection →
+ * Terms & Conditions (scroll + checkbox + Agree required) → login.
+ * Shown on fresh install / Clear storage only (onboardingCompleted flag).
+ * Permissions are asked later from Home / Ride Filters, not here.
+ */
 @Composable
 fun OnboardingScreen(
     currentLanguage: AppLanguage,
     strings: AppStrings,
-    permissions: PermissionSnapshot,
     onSelectLanguage: (AppLanguage) -> Unit,
-    onRefreshPermissions: () -> Unit,
     onFinishOnboarding: () -> Unit
 ) {
     var step by rememberSaveable { mutableIntStateOf(1) }
 
     BackHandler(enabled = step > 1) {
         step -= 1
-    }
-
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        onRefreshPermissions()
     }
 
     Box(
@@ -130,20 +120,20 @@ fun OnboardingScreen(
                             contentDescription = strings.backLabel
                         )
                         Spacer(Modifier.size(4.dp))
-                        Text(if (step == 2) "Language" else strings.backLabel)
+                        Text(strings.backLabel)
                     }
                 } else {
                     Spacer(Modifier.size(48.dp))
                 }
                 Text(
-                    text = "Step $step of 4",
+                    text = "Step $step of 3",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             LinearProgressIndicator(
-                progress = { step / 4f },
+                progress = { step / 3f },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)
@@ -154,25 +144,19 @@ fun OnboardingScreen(
             Spacer(Modifier.height(8.dp))
 
             when (step) {
-                1 -> LanguagePickerStep(
+                1 -> IntroSlidesStep(
+                    strings = strings,
+                    onDone = { step = 2 }
+                )
+                2 -> LanguagePickerStep(
                     selected = currentLanguage,
                     strings = strings,
                     onSelect = onSelectLanguage,
-                    onContinue = { step = 2 }
-                )
-                2 -> WelcomeStep(
-                    strings = strings,
-                    onGetStarted = { step = 3 }
+                    onContinue = { step = 3 }
                 )
                 3 -> DisclosureStep(
                     strings = strings,
-                    onAgree = { step = 4 }
-                )
-                4 -> PermissionsStep(
-                    strings = strings,
-                    permissions = permissions,
-                    onRefreshPermissions = onRefreshPermissions,
-                    onFinish = onFinishOnboarding
+                    onAgree = onFinishOnboarding
                 )
             }
         }
@@ -272,81 +256,148 @@ private fun LanguagePickerStep(
 }
 
 @Composable
-private fun WelcomeStep(
+private fun IntroSlidesStep(
     strings: AppStrings,
-    onGetStarted: () -> Unit
+    onDone: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(top = 20.dp)
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    val slides = listOf(
+        Triple(Icons.Filled.NotificationsActive, strings.introSlide1Title, strings.introSlide1Body),
+        Triple(Icons.Filled.Paid, strings.introSlide2Title, strings.introSlide2Body),
+        Triple(Icons.Filled.Layers, strings.introSlide3Title, strings.introSlide3Body)
+    )
+    val (icon, title, body) = slides[page]
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
         ) {
-            Image(
-                painter = painterResource(R.drawable.azvi_logo),
-                contentDescription = "Azvi Auto Clicker logo",
-                modifier = Modifier
-                    .size(110.dp)
-                    .clip(CircleShape)
-            )
-            Spacer(Modifier.height(20.dp))
-            Text(
-                text = "Azvi Auto Clicker",
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onBackground,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = strings.welcomeByline,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(16.dp))
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))
-            ) {
-                Text(
-                    text = strings.sevenRidesFree,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                    fontWeight = FontWeight.Bold
-                )
+            if (page < 2) {
+                TextButton(
+                    onClick = onDone,
+                    modifier = Modifier.testTag("onboarding_intro_skip")
+                ) {
+                    Text(strings.skipLabel, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Spacer(Modifier.size(48.dp))
             }
-            Spacer(Modifier.height(20.dp))
-            AzviSectionCard {
-                Text(
-                    text = strings.welcomeDescription,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            Spacer(Modifier.height(12.dp))
+            if (page == 0) {
+                Image(
+                    painter = painterResource(R.drawable.azvi_logo),
+                    contentDescription = "Azvi Auto Clicker logo",
+                    modifier = Modifier
+                        .size(110.dp)
+                        .clip(CircleShape)
                 )
-                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Azvi Auto Clicker",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = strings.welcomeByline,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = strings.sevenRidesFree,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(140.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(64.dp)
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            if (page == 0) {
                 Text(
                     text = "Ride acceptance is confirmation-only: Azvi alerts you with fare, pickup distance, Rs/km, and drop details, and only acts after you tap Confirm.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
             }
         }
 
-        Spacer(Modifier.height(24.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp),
+            horizontalArrangement = Arrangement.Center
+        ) {
+            repeat(3) { i ->
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .size(width = if (i == page) 22.dp else 8.dp, height = 8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (i == page) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline
+                        )
+                )
+            }
+        }
+
         Button(
-            onClick = onGetStarted,
+            onClick = { if (page < 2) page += 1 else onDone() },
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 54.dp)
-                .testTag("onboarding_get_started")
+                .testTag("onboarding_intro_next")
         ) {
-            Text(strings.getStarted, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = if (page < 2) strings.nextLabel else strings.continueLabel,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }
@@ -484,93 +535,6 @@ private fun DisclosureStep(
                 .testTag("disclosure_agree_button")
         ) {
             Text(strings.agreeAndContinue, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
-private fun PermissionsStep(
-    strings: AppStrings,
-    permissions: PermissionSnapshot,
-    onRefreshPermissions: () -> Unit,
-    onFinish: () -> Unit
-) {
-    val context = LocalContext.current
-    val notifLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) {
-        onRefreshPermissions()
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = strings.permissionsTitle,
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = strings.permissionsSubtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(16.dp))
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            PermissionRowCard(
-                icon = Icons.Filled.AccessibilityNew,
-                title = "Accessibility Service",
-                subtitle = "Reads incoming ride cards and performs driver-confirmed taps only.",
-                granted = permissions.accessibilityEnabled,
-                onAction = { PermissionStatusHelper.openAccessibilitySettings(context) },
-                testTag = "perm_accessibility_button"
-            )
-            PermissionRowCard(
-                icon = Icons.Filled.Layers,
-                title = "Display over other apps",
-                subtitle = "Shows the floating control bubble and confirmation alert.",
-                granted = permissions.overlayEnabled,
-                onAction = { PermissionStatusHelper.openOverlaySettings(context) },
-                testTag = "perm_overlay_button"
-            )
-            PermissionRowCard(
-                icon = Icons.Filled.NotificationsActive,
-                title = "Notifications",
-                subtitle = "Keeps monitoring status visible and alerts you of matching rides.",
-                granted = permissions.notificationsEnabled,
-                onAction = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        PermissionStatusHelper.openNotificationSettings(context)
-                    }
-                },
-                testTag = "perm_notifications_button"
-            )
-            PermissionRowCard(
-                icon = Icons.Filled.BatteryChargingFull,
-                title = "Battery Optimization",
-                subtitle = "Prevents Android from pausing monitoring in the background.",
-                granted = permissions.batteryUnrestricted,
-                onAction = { PermissionStatusHelper.openBatteryOptimizationSettings(context) },
-                testTag = "perm_battery_button"
-            )
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Button(
-            onClick = onFinish,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .testTag("onboarding_finish_button")
-        ) {
-            Text(strings.finishLabel, style = MaterialTheme.typography.titleMedium)
         }
     }
 }

@@ -5,6 +5,11 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,15 +48,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.example.data.AppPreferencesRepository
 import com.example.data.AzviRepository
 import com.example.data.SharedPreferencesSessionStore
 import com.example.data.SupabaseBridge
 import com.example.domain.LocalizedStrings
+import com.example.domain.PlanTier
+import com.example.domain.RideStamp
+import com.example.domain.todayStats
 import com.example.service.RideControlCoordinator
 import com.example.ui.AboutScreen
 import com.example.ui.AuthScreen
@@ -63,12 +73,16 @@ import com.example.ui.LocationFilterScreen
 import com.example.ui.OfferLogScreen
 import com.example.ui.OnboardingScreen
 import com.example.ui.PermissionsScreen
+import com.example.ui.ProfileScreen
 import com.example.ui.RechargeScreen
 import com.example.ui.ReferScreen
 import com.example.ui.RideConfirmationDialog
+import com.example.ui.RideFiltersScreen
 import com.example.ui.RulesScreen
+import com.example.ui.ScannerPaymentScreen
 import com.example.ui.SettingsScreen
 import com.example.ui.TeachAcceptScreen
+import com.example.ui.UtrScreen
 import com.example.ui.theme.AzviTheme
 import com.example.viewmodel.AppSettingsViewModel
 import com.example.viewmodel.DriverSessionViewModel
@@ -80,6 +94,10 @@ private object AzviRoutes {
     const val REFER = "refer"
     const val SETTINGS = "settings"
     const val RECHARGE = "recharge"
+    const val SCANNER_PAYMENT = "scanner_payment"
+    const val UTR = "utr"
+    const val PROFILE = "profile"
+    const val RIDE_FILTERS = "ride_filters"
     const val LOCATION_FILTER = "location_filter"
     const val TEACH_ACCEPT = "teach_accept"
     const val PERMISSIONS = "permissions"
@@ -154,9 +172,7 @@ fun AzviRootApp() {
                 OnboardingScreen(
                     currentLanguage = localSettings.language,
                     strings = strings,
-                    permissions = permissions,
                     onSelectLanguage = { appSettingsViewModel.setLanguage(it) },
-                    onRefreshPermissions = { appSettingsViewModel.refreshPermissions(context) },
                     onFinishOnboarding = { appSettingsViewModel.completeOnboarding() }
                 )
             } else if (currentUid == null) {
@@ -204,6 +220,11 @@ fun AzviRootApp() {
                         initialMobile = pendingProfileHintMobile,
                         initialCity = pendingProfileHintCity,
                         appSettingsViewModel = appSettingsViewModel,
+                        onSignOut = {
+                            // Clear the Supabase session, then return to the
+                            // Name + Mobile + City login screen.
+                            appSettingsViewModel.signOut(context) { currentUid = null }
+                        },
                         onClearPendingHints = {
                             pendingProfileHintName = null
                             pendingProfileHintMobile = null
@@ -225,6 +246,7 @@ private fun AuthenticatedAzviApp(
     initialMobile: String?,
     initialCity: String?,
     appSettingsViewModel: AppSettingsViewModel,
+    onSignOut: () -> Unit,
     onClearPendingHints: () -> Unit
 ) {
     val context = LocalContext.current
@@ -259,6 +281,7 @@ private fun AuthenticatedAzviApp(
     val accountState by sessionViewModel.userAccount.collectAsStateWithLifecycle()
     val ridesState by sessionViewModel.acceptedRides.collectAsStateWithLifecycle()
     val referralsState by sessionViewModel.referrals.collectAsStateWithLifecycle()
+    val paymentsState by sessionViewModel.payments.collectAsStateWithLifecycle()
     val locationFilter by sessionViewModel.locationFilter.collectAsStateWithLifecycle()
     val statusBanner by sessionViewModel.statusBanner.collectAsStateWithLifecycle()
 
@@ -267,6 +290,17 @@ private fun AuthenticatedAzviApp(
     val pendingOffer by RideControlCoordinator.pendingConfirmationOffer.collectAsStateWithLifecycle()
 
     val account = (accountState as? UiState.Success)?.data
+    val payments = (paymentsState as? UiState.Success)?.data.orEmpty()
+
+    // Today's accepted count + earnings from confirmed rides only
+    // (History holds Rapido-confirmed rides; missed offers never recorded).
+    val today = remember(ridesState) {
+        val rides = (ridesState as? UiState.Success)?.data.orEmpty()
+        todayStats(
+            rides = rides.map { RideStamp(it.confirmedAt ?: it.createdAt, it.effectiveFareRupees) },
+            nowMillis = System.currentTimeMillis()
+        )
+    }
 
     // Re-fetch account / rides / referrals on Home resume so a plan
     // activated on the website shows up without waiting for the 30 s poll.
@@ -370,20 +404,47 @@ private fun AuthenticatedAzviApp(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            // Animated screen transitions (UI v2): forward slides in from
+            // the right, back slides out to the right, always with a fade.
             NavHost(
                 navController = navController,
-                startDestination = AzviRoutes.HOME
+                startDestination = AzviRoutes.HOME,
+                enterTransition = {
+                    slideInHorizontally(animationSpec = tween(320)) { it / 3 } +
+                        fadeIn(animationSpec = tween(320))
+                },
+                exitTransition = {
+                    slideOutHorizontally(animationSpec = tween(320)) { -it / 4 } +
+                        fadeOut(animationSpec = tween(320))
+                },
+                popEnterTransition = {
+                    slideInHorizontally(animationSpec = tween(320)) { -it / 4 } +
+                        fadeIn(animationSpec = tween(320))
+                },
+                popExitTransition = {
+                    slideOutHorizontally(animationSpec = tween(320)) { it / 3 } +
+                        fadeOut(animationSpec = tween(320))
+                }
             ) {
                 composable(AzviRoutes.HOME) {
+                    // Bottom-tab destinations navigate like tab taps so the
+                    // back stack stays clean; secondary screens push normally.
+                    fun openTab(route: String) {
+                        navController.navigate(route) {
+                            popUpTo(AzviRoutes.HOME) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                     HomeScreen(
                         strings = strings,
                         account = account,
                         filter = localSettings.rideFilterConfig,
-                        locationFilter = locationFilter,
                         permissions = permissions,
-                        helperRunning = helperRunning,
                         monitoringRunning = monitoringRunning,
                         statusBanner = statusBanner,
+                        todayAcceptedCount = today.acceptedCount,
+                        todayEarningsRupees = today.earningsRupees,
                         onDismissBanner = { sessionViewModel.clearBanner() },
                         onToggleMonitoring = { next ->
                             sessionViewModel.toggleMonitoring(
@@ -394,16 +455,14 @@ private fun AuthenticatedAzviApp(
                                 context = context
                             )
                         },
-                        onUpdateFilter = { appSettingsViewModel.saveRideFilter(it) },
+                        onOpenRules = { openTab(AzviRoutes.RULES) },
+                        onOpenRideFilters = { navController.navigate(AzviRoutes.RIDE_FILTERS) },
                         onOpenPlans = { navController.navigate(AzviRoutes.RECHARGE) },
-                        onOpenLocationFilter = { navController.navigate(AzviRoutes.LOCATION_FILTER) },
-                        onOpenRideTypes = {
-                            navController.navigate(AzviRoutes.RULES) {
-                                popUpTo(AzviRoutes.HOME) { saveState = true }
-                                launchSingleTop = true
-                            }
-                        },
-                        onOpenHelperSetup = { navController.navigate(AzviRoutes.HELPER_SETUP) },
+                        onOpenUtr = { navController.navigate(AzviRoutes.UTR) },
+                        onOpenHistory = { openTab(AzviRoutes.HISTORY) },
+                        onOpenProfile = { navController.navigate(AzviRoutes.PROFILE) },
+                        onOpenRefer = { openTab(AzviRoutes.REFER) },
+                        onOpenSettings = { openTab(AzviRoutes.SETTINGS) },
                         onOpenPermissions = { navController.navigate(AzviRoutes.PERMISSIONS) }
                     )
                 }
@@ -452,13 +511,9 @@ private fun AuthenticatedAzviApp(
                         email = userEmail,
                         localSettings = localSettings,
                         monitoringRunning = monitoringRunning,
+                        onOpenProfile = { navController.navigate(AzviRoutes.PROFILE) },
                         onOpenPlans = { navController.navigate(AzviRoutes.RECHARGE) },
-                        onOpenFilters = {
-                            navController.navigate(AzviRoutes.HOME) {
-                                popUpTo(AzviRoutes.HOME) { saveState = true }
-                                launchSingleTop = true
-                            }
-                        },
+                        onOpenFilters = { navController.navigate(AzviRoutes.RIDE_FILTERS) },
                         onSelectTheme = { appSettingsViewModel.setThemeMode(it) },
                         onSelectLanguage = { appSettingsViewModel.setLanguage(it) },
                         onSelectAcceptSpeed = { appSettingsViewModel.setAcceptSpeed(it) },
@@ -472,7 +527,7 @@ private fun AuthenticatedAzviApp(
                         onOpenHelperSetup = { navController.navigate(AzviRoutes.HELPER_SETUP) },
                         onToggleHideDebugBanking = { appSettingsViewModel.setHideDebuggingFromBanking(it) },
                         onOpenAbout = { navController.navigate(AzviRoutes.ABOUT) },
-                        onLogOut = { appSettingsViewModel.signOut(context) }
+                        onLogOut = onSignOut
                     )
                 }
 
@@ -486,6 +541,101 @@ private fun AuthenticatedAzviApp(
                             val devId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
                             sessionViewModel.initializeAccountProfile(userEmail, null, null, devId)
                         },
+                        onSelectPlan = { plan ->
+                            navController.navigate("${AzviRoutes.SCANNER_PAYMENT}/${plan.id}")
+                        },
+                        onOpenUtr = { navController.navigate(AzviRoutes.UTR) },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                // Scanner (QR) payment: plan selected on Recharge -> QR +
+                // exact amount -> UTR Daalo with the plan preselected and
+                // UTR submission mandatory.
+                composable(
+                    route = "${AzviRoutes.SCANNER_PAYMENT}/{planId}",
+                    arguments = listOf(navArgument("planId") { type = NavType.StringType })
+                ) { entry ->
+                    val plan = PlanTier.fromId(entry.arguments?.getString("planId").orEmpty())
+                    ScannerPaymentScreen(
+                        strings = strings,
+                        plan = plan,
+                        shortUserId = account?.shortId?.takeIf { it.isNotBlank() }
+                            ?: localSettings.cachedShortUserId,
+                        onPaymentDone = { paidPlan ->
+                            navController.navigate(
+                                "${AzviRoutes.UTR}?planId=${paidPlan.id}&mandatory=true"
+                            )
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = "${AzviRoutes.UTR}?planId={planId}&mandatory={mandatory}",
+                    arguments = listOf(
+                        navArgument("planId") {
+                            type = NavType.StringType
+                            defaultValue = PlanTier.NORMAL_MONTH.id
+                        },
+                        navArgument("mandatory") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        }
+                    )
+                ) { entry ->
+                    UtrScreen(
+                        strings = strings,
+                        payments = payments,
+                        onSubmitUtr = { utr, plan, onResult ->
+                            sessionViewModel.submitUtr(utr, plan, onResult)
+                        },
+                        onBack = { navController.popBackStack() },
+                        initialPlan = PlanTier.fromId(
+                            entry.arguments?.getString("planId").orEmpty()
+                        ),
+                        utrMandatory = entry.arguments?.getBoolean("mandatory") ?: false
+                    )
+                }
+
+                composable(AzviRoutes.PROFILE) {
+                    ProfileScreen(
+                        strings = strings,
+                        account = account,
+                        cachedShortUserId = localSettings.cachedShortUserId,
+                        onSaveProfile = { name, mobile, city, onResult ->
+                            sessionViewModel.updateProfile(name, mobile, city, onResult)
+                        },
+                        onOpenRefer = {
+                            navController.navigate(AzviRoutes.REFER) {
+                                popUpTo(AzviRoutes.HOME) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onSignOut = onSignOut,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(AzviRoutes.RIDE_FILTERS) {
+                    RideFiltersScreen(
+                        strings = strings,
+                        filter = localSettings.rideFilterConfig,
+                        locationFilter = locationFilter,
+                        permissions = permissions,
+                        helperRunning = helperRunning,
+                        onUpdateFilter = { appSettingsViewModel.saveRideFilter(it) },
+                        onOpenLocationFilter = { navController.navigate(AzviRoutes.LOCATION_FILTER) },
+                        onOpenRideTypes = {
+                            navController.navigate(AzviRoutes.RULES) {
+                                popUpTo(AzviRoutes.HOME) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onOpenHelperSetup = { navController.navigate(AzviRoutes.HELPER_SETUP) },
+                        onOpenPermissions = { navController.navigate(AzviRoutes.PERMISSIONS) },
                         onBack = { navController.popBackStack() }
                     )
                 }

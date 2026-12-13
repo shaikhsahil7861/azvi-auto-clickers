@@ -262,6 +262,15 @@ class SupabaseBridge(
         checkOk(result, "submit payment")
     }
 
+    suspend fun fetchPaymentRows(authUid: String, limit: Int = 50): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
+        val result = restGet("payments?user_id=eq.$authUid&order=created_at.desc&limit=$limit")
+        if (result != null && result.code !in 200..299) {
+            Log.w("SupabaseBridge", "fetchPaymentRows HTTP ${result.code}: ${result.bodyText.take(200)}")
+            return@withContext emptyList()
+        }
+        allRows(result)
+    }
+
     // ------------------------------------------------------------------
     // RPC pipeline (kept from v1.5.5, now with a real JWT). Order:
     // 1) app_hello  2) set_profile  3) apply_referral

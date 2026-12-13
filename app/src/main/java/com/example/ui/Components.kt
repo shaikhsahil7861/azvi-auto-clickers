@@ -1,10 +1,11 @@
 package com.example.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,16 +75,24 @@ fun StatusPill(
     isActive: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (isActive) {
-        MaterialTheme.colorScheme.secondaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
-    val fg = if (isActive) {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val bg by animateColorAsState(
+        targetValue = if (isActive) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        animationSpec = tween(400),
+        label = "statusPillBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (isActive) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(400),
+        label = "statusPillFg"
+    )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(50))
@@ -92,12 +101,7 @@ fun StatusPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(if (isActive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline)
-        )
+        PulsingDot(active = isActive)
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
@@ -339,10 +343,13 @@ fun RideConfirmationDialog(
             }
         },
         confirmButton = {
+            // Gentle pulse draws the eye to Confirm while the prompt is up
+            // (confirmation-only: nothing happens until the driver taps).
             Button(
                 onClick = onConfirm,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
+                    .pulseWhile(active = true, maxScale = 1.06f)
                     .testTag("confirm_ride_button"),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.secondary,

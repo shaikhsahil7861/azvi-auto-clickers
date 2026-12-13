@@ -80,6 +80,18 @@ data class AcceptedRideDoc(
     val createdAt: String? = null
 )
 
+/** One manual UTR payment record (public.payments); status starts "pending". */
+@Keep
+data class PaymentDoc(
+    val id: String = "",
+    val userId: String = "",
+    val utr: String = "",
+    val planId: String = "",
+    val amountRupees: Int = 0,
+    val status: String = "pending",
+    val createdAt: String? = null
+)
+
 @Keep
 data class CustomAreaDoc(
     val name: String = "",
@@ -397,22 +409,20 @@ fun userUpsertPayload(
     email: String,
     referredByCode: String?
 ): Map<String, Any?> {
+    // ONLY the profile columns role `authenticated` may insert (column
+    // grants in supabase-156.sql). Plan / counter / timestamp columns are
+    // deliberately NOT sent: DB defaults fill them (plan_tier 'FREE',
+    // counters 0, created_at/updated_at now()) and the users_guard trigger
+    // (supabase-157-users-guard.sql) forces safe values server-side.
+    // Sending them caused the 13 Dec 42501 "permission denied for table
+    // users" profile-save failure.
     val payload = mutableMapOf<String, Any?>(
         "id" to uid,
         "short_id" to shortId,
         "ref_code" to shortId,
         "name" to name.trim().take(160),
         "city" to city.trim().take(100),
-        "plan_tier" to "FREE",
-        "plan_active" to false,
-        "free_rides_used" to 0,
-        "bonus_rides_available" to 0,
-        "bonus_rides_used" to 0,
-        "daily_accepted_count" to 0,
-        "daily_accepted_date" to todayDateKey(),
-        "monitoring_enabled" to false,
-        "created_at" to isoNow(),
-        "updated_at" to isoNow()
+        "monitoring_enabled" to false
     )
     if (!mobile.isNullOrBlank()) payload["mobile"] = mobile.trim().take(20)
     if (email.isNotBlank()) payload["email"] = email.take(160)
@@ -551,4 +561,14 @@ fun paymentInsertPayload(uid: String, utr: String, planId: String, amountRupees:
     "amount" to amountRupees,
     "status" to "pending",
     "created_at" to isoNow()
+)
+
+fun paymentFromRow(row: Map<String, Any?>): PaymentDoc = PaymentDoc(
+    id = asString(row["id"]),
+    userId = asString(row["user_id"]),
+    utr = asString(row["utr"]),
+    planId = asString(row["plan"]),
+    amountRupees = asDouble(row["amount"]).toInt(),
+    status = asString(row["status"]).ifBlank { "pending" },
+    createdAt = asNullableString(row["created_at"])
 )
