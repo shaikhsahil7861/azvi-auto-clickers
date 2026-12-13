@@ -53,8 +53,8 @@ import com.example.domain.AppStrings
 /**
  * Login pages (v1.5.6): Name + Mobile Number + City only.
  * No Google sign-in, no email, no password. On Continue the driver is
- * signed in anonymously with Firebase and the profile (name, mobile,
- * city) is saved to Firestore users/{uid}; see MainActivity + AzviViewModels.
+ * signed in anonymously with Supabase (v1.5.7) and the profile (name,
+ * mobile, city) is saved to public.users; see MainActivity + AzviViewModels.
  */
 private fun cleanMobileDigits(raw: String): String {
     val digits = raw.filter { it.isDigit() }

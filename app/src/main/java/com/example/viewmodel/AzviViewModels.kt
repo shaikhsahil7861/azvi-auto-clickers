@@ -4,14 +4,16 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.AcceptedRideDoc
 import com.example.data.AppPreferencesRepository
 import com.example.data.AzviRepository
 import com.example.data.LocalAppSettings
 import com.example.data.ReferralRecordDoc
+import com.example.data.SharedPreferencesSessionStore
+import com.example.data.SupabaseAuthClient
 import com.example.data.SupabaseBridge
 import com.example.data.UserAccountDoc
 import com.example.data.ensureAnonymousSignIn
@@ -32,7 +34,6 @@ import com.example.service.PermissionSnapshot
 import com.example.service.PermissionStatusHelper
 import com.example.service.RideControlCoordinator
 import com.example.ui.theme.ThemeMode
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -161,14 +162,20 @@ class AppSettingsViewModel(
 
     /**
      * Login is Name + Mobile Number + City (no Google sign-in since v1.5.6).
-     * Signs in anonymously with Firebase so the uid-based flow keeps working;
-     * the profile is saved separately by initializeAccountProfile.
+     * Signs in anonymously with Supabase (v1.5.7) so the uid-based flow
+     * keeps working; the profile is saved separately by
+     * initializeAccountProfile. onSuccess receives the Supabase auth uid.
      */
     fun signInAnonymously(
+        context: Context,
         onError: (String) -> Unit,
-        onSuccess: () -> Unit = {}
+        onSuccess: (String) -> Unit = {}
     ) {
+        val appContext = context.applicationContext
         ensureAnonymousSignIn(
+            context = appContext,
+            sessionStore = SharedPreferencesSessionStore(appContext),
+            authClient = SupabaseAuthClient(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY),
             onAuthSuccess = onSuccess,
             onAuthError = onError,
             scope = viewModelScope
@@ -178,8 +185,13 @@ class AppSettingsViewModel(
     fun signOut(context: Context) {
         RideControlCoordinator.updateMonitoringRunning(false)
         stopOverlayService(context)
-        val cm = CredentialManager.create(context)
-        signOutUser(cm, viewModelScope)
+        val appContext = context.applicationContext
+        signOutUser(
+            context = appContext,
+            sessionStore = SharedPreferencesSessionStore(appContext),
+            authClient = SupabaseAuthClient(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY),
+            scope = viewModelScope
+        )
     }
 }
 
@@ -198,13 +210,9 @@ class DriverSessionViewModel(
             UiState.Success(account)
         }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing user account", rootError)
-            emit(UiState.Error(rootError.message ?: "Failed to load account"))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing user account", error)
+            emit(UiState.Error(error.message ?: "Failed to load account"))
         }
         .stateIn(
             scope = viewModelScope,
@@ -215,13 +223,9 @@ class DriverSessionViewModel(
     val acceptedRides: StateFlow<UiState<List<AcceptedRideDoc>>> = repository.observeAcceptedRides(currentUserId)
         .map<List<AcceptedRideDoc>, UiState<List<AcceptedRideDoc>>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing rides", rootError)
-            emit(UiState.Error(rootError.message ?: "Failed to load history"))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing rides", error)
+            emit(UiState.Error(error.message ?: "Failed to load history"))
         }
         .stateIn(
             scope = viewModelScope,
@@ -232,13 +236,9 @@ class DriverSessionViewModel(
     val referrals: StateFlow<UiState<List<ReferralRecordDoc>>> = repository.observeReferrals(currentUserId)
         .map<List<ReferralRecordDoc>, UiState<List<ReferralRecordDoc>>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing referrals", rootError)
-            emit(UiState.Error(rootError.message ?: "Failed to load referrals"))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing referrals", error)
+            emit(UiState.Error(error.message ?: "Failed to load referrals"))
         }
         .stateIn(
             scope = viewModelScope,
@@ -268,6 +268,16 @@ class DriverSessionViewModel(
         _statusBanner.value = null
     }
 
+    /**
+     * Immediate re-fetch of account / rides / referrals / location filter
+     * (called on Home resume and from Recharge retry). Between refreshes
+     * the repository polls every 30 s — there are no realtime listeners
+     * in this build.
+     */
+    fun refreshAccount() {
+        repository.requestRefresh()
+    }
+
     fun initializeAccountProfile(
         email: String,
         mobile: String?,
@@ -287,14 +297,16 @@ class DriverSessionViewModel(
             )
             result.onSuccess { account ->
                 prefsRepo.setCachedShortUserId(account.shortId)
-                // Also run Supabase RPC pipeline (app_hello -> set_profile -> apply_referral) if configured
+                // Also run Supabase RPC pipeline (app_hello -> set_profile -> apply_referral) if configured.
+                // The bridge sends the real Supabase JWT (v1.5.7); no empty token any more.
                 supabaseBridge.syncSignedInDriver(
-                    accessToken = "",
                     authUid = currentUserId,
                     email = email,
                     mobile = mobile,
                     deviceId = deviceId,
-                    referralCodeToApply = referredByCode
+                    referralCodeToApply = referredByCode,
+                    name = name,
+                    city = city
                 )
             }.onFailure { err ->
                 _statusBanner.value = err.localizedMessage ?: "Failed to initialize driver profile"

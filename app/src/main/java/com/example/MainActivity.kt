@@ -49,6 +49,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.AppPreferencesRepository
 import com.example.data.AzviRepository
+import com.example.data.SharedPreferencesSessionStore
 import com.example.data.SupabaseBridge
 import com.example.domain.LocalizedStrings
 import com.example.service.RideControlCoordinator
@@ -72,11 +73,6 @@ import com.example.ui.theme.AzviTheme
 import com.example.viewmodel.AppSettingsViewModel
 import com.example.viewmodel.DriverSessionViewModel
 import com.example.viewmodel.UiState
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
-
 private object AzviRoutes {
     const val HOME = "home"
     const val RULES = "rules"
@@ -128,20 +124,17 @@ fun AzviRootApp() {
     val permissions by appSettingsViewModel.permissions.collectAsStateWithLifecycle()
     val strings = remember(localSettings.language) { LocalizedStrings.get(localSettings.language) }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
+    // Supabase session (v1.5.7): the stored anonymous session's uid, or null
+    // when signed out. Returning drivers already have a stored session and
+    // go straight to Home; new drivers fill the Name + Mobile + City form.
+    val sessionStore = remember { SharedPreferencesSessionStore(context.applicationContext) }
+    var currentUid by remember { mutableStateOf(sessionStore.load()?.userId) }
 
     LaunchedEffect(Unit) {
         appSettingsViewModel.refreshPermissions(context)
         // No auto sign-in attempt: returning users are already signed in
-        // (Firebase.auth.currentUser, kept up to date by the AuthStateListener
-        // above); new users fill the Name + Mobile Number + City login form.
+        // (stored Supabase session above); new users fill the
+        // Name + Mobile Number + City login form.
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -166,7 +159,7 @@ fun AzviRootApp() {
                     onRefreshPermissions = { appSettingsViewModel.refreshPermissions(context) },
                     onFinishOnboarding = { appSettingsViewModel.completeOnboarding() }
                 )
-            } else if (currentUser == null) {
+            } else if (currentUid == null) {
                 when (authLegalOverlay) {
                     AzviRoutes.TERMS -> LegalDocumentScreen(
                         title = "Terms of Service",
@@ -185,9 +178,10 @@ fun AzviRootApp() {
                             pendingProfileHintMobile = mobile
                             pendingProfileHintCity = city
                             appSettingsViewModel.signInAnonymously(
+                                context = context,
                                 onError = onError,
-                                onSuccess = {
-                                    currentUser = Firebase.auth.currentUser
+                                onSuccess = { uid ->
+                                    currentUid = uid
                                     onDone()
                                 }
                             )
@@ -197,14 +191,15 @@ fun AzviRootApp() {
                     )
                 }
             } else {
-                val uid = currentUser!!.uid
+                val uid = currentUid!!
                 // No email is collected at login (Name + Mobile Number + City only);
-                // anonymous Firebase users have no email, so this is always "".
+                // anonymous Supabase users have no email, so this is always "".
                 val userEmail = ""
                 key(uid) {
                     AuthenticatedAzviApp(
                         uid = uid,
                         userEmail = userEmail,
+                        sessionStore = sessionStore,
                         initialName = pendingProfileHintName,
                         initialMobile = pendingProfileHintMobile,
                         initialCity = pendingProfileHintCity,
@@ -225,6 +220,7 @@ fun AzviRootApp() {
 private fun AuthenticatedAzviApp(
     uid: String,
     userEmail: String,
+    sessionStore: SharedPreferencesSessionStore,
     initialName: String?,
     initialMobile: String?,
     initialCity: String?,
@@ -242,12 +238,18 @@ private fun AuthenticatedAzviApp(
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val dbId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(dbId)
+                // v1.5.7: Supabase only. Config comes from .env via the
+                // Secrets Gradle plugin (SUPABASE_URL / SUPABASE_ANON_KEY);
+                // placeholders in .env.example until Sk adds the real values.
+                val supabaseBridge = SupabaseBridge(
+                    supabaseUrl = BuildConfig.SUPABASE_URL,
+                    supabaseAnonKey = BuildConfig.SUPABASE_ANON_KEY,
+                    sessionStore = sessionStore
+                )
                 DriverSessionViewModel(
-                    repository = AzviRepository(db),
+                    repository = AzviRepository(supabaseBridge),
                     prefsRepo = AppPreferencesRepository(app.applicationContext),
-                    supabaseBridge = SupabaseBridge(),
+                    supabaseBridge = supabaseBridge,
                     currentUserId = uid
                 )
             }
@@ -265,6 +267,12 @@ private fun AuthenticatedAzviApp(
     val pendingOffer by RideControlCoordinator.pendingConfirmationOffer.collectAsStateWithLifecycle()
 
     val account = (accountState as? UiState.Success)?.data
+
+    // Re-fetch account / rides / referrals on Home resume so a plan
+    // activated on the website shows up without waiting for the 30 s poll.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        sessionViewModel.refreshAccount()
+    }
 
     LaunchedEffect(uid) {
         val deviceId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()

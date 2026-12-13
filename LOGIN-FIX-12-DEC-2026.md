@@ -1,5 +1,10 @@
 # Login fix — 12 Dec 2026 (v1.5.6 source, com.azvireon.rideassist)
 
+> **Superseded for v1.5.7 (13 Dec 2026):** the Firebase anonymous sign-in and
+> Firestore profile described below are replaced by Supabase Auth anonymous
+> sign-in + PostgREST (`public.users`). The login screen itself is unchanged
+> (Name + Mobile Number + City only). See `MIGRATION-13-DEC-2026.md`.
+
 **Sk's change:** remove the Google login option. The login pages are now
 Name + Mobile Number + City only — no Google sign-in, no email, no password.
 
