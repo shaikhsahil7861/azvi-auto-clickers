@@ -17,7 +17,6 @@ import com.example.data.SharedPreferencesSessionStore
 import com.example.data.SupabaseAuthClient
 import com.example.data.SupabaseBridge
 import com.example.data.UserAccountDoc
-import com.example.data.ensureAnonymousSignIn
 import com.example.data.signOutUser
 import com.example.domain.AppLanguage
 import com.example.domain.DebugOfferLogEntry
@@ -41,6 +40,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -65,9 +65,19 @@ class AppSettingsViewModel(
     private val _permissions = MutableStateFlow(PermissionSnapshot())
     val permissions: StateFlow<PermissionSnapshot> = _permissions.asStateFlow()
 
+    private var locationCacheSeeded = false
+
     init {
         viewModelScope.launch {
             prefsRepo.settingsFlow.collect { local ->
+                // Cold-start/offline fallback (v5): seed enforcement from
+                // the cached location filter until the server fetch lands.
+                if (!locationCacheSeeded && local.settingsLoaded) {
+                    locationCacheSeeded = true
+                    local.locationFilterCache?.let { cached ->
+                        RideControlCoordinator.currentLocationFilter = cached
+                    }
+                }
                 RideControlCoordinator.currentRideFilter = local.rideFilterConfig
                 RideControlCoordinator.alertSoundEnabled = local.alertSoundEnabled
                 RideControlCoordinator.alertVibrationEnabled = local.alertVibrationEnabled
@@ -162,50 +172,153 @@ class AppSettingsViewModel(
         context.stopService(Intent(context, AzviOverlayService::class.java))
     }
 
+    private fun repositoryFor(context: Context): AzviRepository {
+        val appContext = context.applicationContext
+        return AzviRepository(
+            SupabaseBridge(
+                supabaseUrl = BuildConfig.SUPABASE_URL,
+                supabaseAnonKey = BuildConfig.SUPABASE_ANON_KEY,
+                sessionStore = SharedPreferencesSessionStore(appContext)
+            )
+        )
+    }
+
     /**
-     * Login is Name + Mobile Number + City (no Google sign-in since v1.5.6).
-     * Signs in anonymously with Supabase (v1.5.7) so the uid-based flow
-     * keeps working; the profile is saved separately by
-     * initializeAccountProfile. onSuccess receives the Supabase auth uid.
+     * Login is Name + Mobile Number + City (no Google, no OTP).
+     * v5 number-based permanent identity: anonymous sign-in ->
+     * claim_mobile_identity(mobile, name, city) -> canonical account.
+     * Same number always restores the same profile/plan/history,
+     * reinstall included. Identity persists in DataStore on success;
+     * on failure onError fires and the login screen keeps entered
+     * values for retry. An optional referral code entered at login is
+     * applied after the claim; its result message rides along to Home.
      */
-    fun signInAnonymously(
+    fun loginWithMobileIdentity(
+        context: Context,
+        name: String,
+        mobile: String,
+        city: String,
+        referralCode: String?,
+        onError: (String) -> Unit,
+        onSuccess: (uid: String, referralMessage: String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = repositoryFor(context).claimIdentity(name, mobile, city, referralCode)
+            result.onSuccess { outcome ->
+                prefsRepo.setDriverIdentity(
+                    name = outcome.account.name.ifBlank { name },
+                    mobile = outcome.account.mobile ?: mobile,
+                    city = outcome.account.city.ifBlank { city }
+                )
+                if (outcome.account.shortId.isNotBlank()) {
+                    prefsRepo.setCachedShortUserId(outcome.account.shortId)
+                }
+                onSuccess(outcome.sessionUid, outcome.referralMessage)
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Login could not be completed. Please try again.")
+            }
+        }
+    }
+
+    /**
+     * App start with a stored identity: re-claim the stored number
+     * (idempotent restore/refresh). A dead/orphaned session is replaced
+     * with a fresh anonymous session inside the claim, so refresh
+     * failure never silently orphans the driver into a blank profile.
+     */
+    fun restoreIdentity(
         context: Context,
         onError: (String) -> Unit,
-        onSuccess: (String) -> Unit = {}
+        onSuccess: (uid: String) -> Unit
     ) {
-        val appContext = context.applicationContext
-        ensureAnonymousSignIn(
-            context = appContext,
-            sessionStore = SharedPreferencesSessionStore(appContext),
-            authClient = SupabaseAuthClient(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY),
-            onAuthSuccess = onSuccess,
-            onAuthError = onError,
-            scope = viewModelScope
-        )
+        viewModelScope.launch {
+            val stored = prefsRepo.settingsFlow.first()
+            if (stored.driverMobile.isBlank()) {
+                onError("No saved mobile number on this phone. Please log in.")
+                return@launch
+            }
+            val result = repositoryFor(context).claimIdentity(
+                name = stored.driverName,
+                mobile = stored.driverMobile,
+                city = stored.driverCity
+            )
+            result.onSuccess { outcome ->
+                prefsRepo.setDriverIdentity(
+                    name = outcome.account.name.ifBlank { stored.driverName },
+                    mobile = outcome.account.mobile ?: stored.driverMobile,
+                    city = outcome.account.city.ifBlank { stored.driverCity }
+                )
+                if (outcome.account.shortId.isNotBlank()) {
+                    prefsRepo.setCachedShortUserId(outcome.account.shortId)
+                }
+                onSuccess(outcome.sessionUid)
+            }.onFailure { err ->
+                onError(
+                    err.localizedMessage
+                        ?: "Could not restore your account. Check internet and try again."
+                )
+            }
+        }
     }
 
     fun signOut(context: Context, onComplete: () -> Unit = {}) {
         RideControlCoordinator.updateMonitoringRunning(false)
         stopOverlayService(context)
         val appContext = context.applicationContext
-        signOutUser(
-            context = appContext,
-            sessionStore = SharedPreferencesSessionStore(appContext),
-            authClient = SupabaseAuthClient(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY),
-            scope = viewModelScope,
-            onSignOutComplete = onComplete
-        )
+        viewModelScope.launch {
+            // Clear the stored number first: the app-start restore must
+            // never re-claim a number the driver just signed out of.
+            prefsRepo.clearDriverIdentity()
+            signOutUser(
+                context = appContext,
+                sessionStore = SharedPreferencesSessionStore(appContext),
+                authClient = SupabaseAuthClient(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY),
+                scope = viewModelScope,
+                onSignOutComplete = onComplete
+            )
+        }
     }
 }
 
 class DriverSessionViewModel(
     private val repository: AzviRepository,
     private val prefsRepo: AppPreferencesRepository,
-    private val supabaseBridge: SupabaseBridge,
-    private val currentUserId: String
+    private val currentUserId: String,
+    initialLocationFilter: LocationFilterConfig? = null,
+    initialLocationFilterPendingSync: Boolean = false
 ) : ViewModel() {
 
-    val userAccount: StateFlow<UiState<UserAccountDoc?>> = repository.observeUserAccount(currentUserId)
+    /**
+     * Set by MainActivity: invoked when a re-claim/profile-save binds
+     * the identity to a different session uid, so the UI re-keys to it.
+     */
+    @Volatile
+    var onIdentityUidChanged: ((String) -> Unit)? = null
+
+    init {
+        // Seed enforcement + repository from the DataStore cache so the
+        // location filter applies from cold start / offline (v5).
+        repository.seedCachedLocationFilter(
+            initialLocationFilter,
+            initialLocationFilterPendingSync
+        )
+        initialLocationFilter?.let {
+            RideControlCoordinator.currentLocationFilter = it
+        }
+    }
+
+    val userAccount: StateFlow<UiState<UserAccountDoc?>> = repository.observeUserAccount(
+        currentUserId,
+        onFetchError = { error ->
+            // e.g. uid mismatch after a session swap / refresh failure:
+            // re-claim the stored number once to restore identity.
+            Log.w(TAG, "Account fetch failed; attempting identity re-claim", error)
+            if (!reclaimAttemptedForMissingAccount) {
+                reclaimAttemptedForMissingAccount = true
+                reclaimIdentity()
+            }
+        }
+    )
         .map<UserAccountDoc?, UiState<UserAccountDoc?>> { account ->
             if (account != null && account.shortId.isNotBlank()) {
                 prefsRepo.setCachedShortUserId(account.shortId)
@@ -266,22 +379,64 @@ class DriverSessionViewModel(
     val locationFilter: StateFlow<LocationFilterConfig> = repository.observeLocationFilter(currentUserId)
         .map { config ->
             RideControlCoordinator.currentLocationFilter = config
+            // Keep the on-device cache current; pendingSync stays true
+            // while a local save still awaits server confirmation.
+            prefsRepo.cacheLocationFilter(config, repository.hasPendingLocationFilter())
             config
         }
         .catch { error ->
             if (error is CancellationException) throw error
+            // Keep last-known (stateIn retains the previous value /
+            // cached initial) instead of dropping to disabled.
             Log.w(TAG, "Error observing location filter", error)
         }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = LocationFilterConfig()
+            initialValue = initialLocationFilter ?: LocationFilterConfig()
         )
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    /**
+     * Visible, retryable identity/profile error (v5) — shown on Home
+     * with a Retry action, never a transient banner only.
+     */
+    private val _identityError = MutableStateFlow<String?>(null)
+    val identityError: StateFlow<String?> = _identityError.asStateFlow()
+
+    private var reclaimAttemptedForMissingAccount = false
+    private var reclaimInProgress = false
+
     init {
+        // Session-orphan recovery (v5): if the account row is absent for
+        // this uid (fresh anonymous session after a refresh failure) or
+        // loading it errors (uid mismatch after session swap), re-claim
+        // the stored mobile number once — that restores the same
+        // identity instead of leaving a blank profile.
+        viewModelScope.launch {
+            userAccount.collect { state ->
+                when (state) {
+                    is UiState.Success -> {
+                        if (state.data != null) {
+                            reclaimAttemptedForMissingAccount = false
+                            _identityError.value = null
+                        } else if (!reclaimAttemptedForMissingAccount) {
+                            reclaimAttemptedForMissingAccount = true
+                            reclaimIdentity()
+                        }
+                    }
+                    is UiState.Error -> {
+                        if (!reclaimAttemptedForMissingAccount) {
+                            reclaimAttemptedForMissingAccount = true
+                            reclaimIdentity()
+                        }
+                    }
+                    is UiState.Loading -> Unit
+                }
+            }
+        }
         // Single recording path (ALERT + DRIVER CONFIRM MODE): a ride is
         // recorded ONLY when the ride app's accepted-trip screen is
         // detected after the driver's own Accept tap. CONFIRM on the
@@ -297,8 +452,15 @@ class DriverSessionViewModel(
                 )
                 prefsRepo.markOfferIdSeen(offer.offerId)
                 res.onSuccess {
+                    // Effective fare is the headline; base + add-on is
+                    // the breakdown (v5 A-fix display rule).
+                    val breakdown = if (offer.addOnFareRupees > 0.0) {
+                        " (Rs ${offer.baseFareRupees.toInt()} + Rs ${offer.addOnFareRupees.toInt()} add-on)"
+                    } else {
+                        ""
+                    }
                     _statusBanner.value =
-                        "Accepted ${offer.platform.displayName} Rs ${offer.baseFareRupees.toInt()} (logged to History)"
+                        "Accepted ${offer.platform.displayName} Rs ${offer.effectiveFareRupees.toInt()}$breakdown (logged to History)"
                 }.onFailure { err ->
                     _statusBanner.value =
                         err.localizedMessage ?: "Failed to record accepted ride"
@@ -321,38 +483,53 @@ class DriverSessionViewModel(
         repository.requestRefresh()
     }
 
-    fun initializeAccountProfile(
-        email: String,
-        mobile: String?,
-        referredByCode: String?,
-        deviceId: String,
-        name: String = "",
-        city: String = ""
-    ) {
+    fun setStatusBanner(message: String?) {
+        _statusBanner.value = message
+    }
+
+    /**
+     * Re-claims the stored mobile identity (v5): used by Home/Recharge
+     * Retry and by automatic session-orphan recovery. Success refreshes
+     * account data and, if the session uid changed, asks MainActivity
+     * to re-key. Failure stays visible in [identityError] for retry.
+     */
+    fun reclaimIdentity() {
+        if (reclaimInProgress) return
+        reclaimInProgress = true
         viewModelScope.launch {
-            val result = repository.ensureUserAccount(
-                userId = currentUserId,
-                email = email,
-                mobile = mobile,
-                referredByCode = referredByCode,
-                name = name,
-                city = city
-            )
-            result.onSuccess { account ->
-                prefsRepo.setCachedShortUserId(account.shortId)
-                // Also run Supabase RPC pipeline (app_hello -> set_profile -> apply_referral) if configured.
-                // The bridge sends the real Supabase JWT (v1.5.7); no empty token any more.
-                supabaseBridge.syncSignedInDriver(
-                    authUid = currentUserId,
-                    email = email,
-                    mobile = mobile,
-                    deviceId = deviceId,
-                    referralCodeToApply = referredByCode,
-                    name = name,
-                    city = city
+            try {
+                val stored = prefsRepo.settingsFlow.first()
+                if (stored.driverMobile.isBlank()) {
+                    _identityError.value =
+                        "No saved mobile number on this phone. Please log out and log in with your number."
+                    return@launch
+                }
+                val result = repository.claimIdentity(
+                    name = stored.driverName,
+                    mobile = stored.driverMobile,
+                    city = stored.driverCity
                 )
-            }.onFailure { err ->
-                _statusBanner.value = err.localizedMessage ?: "Failed to initialize driver profile"
+                result.onSuccess { outcome ->
+                    _identityError.value = null
+                    prefsRepo.setDriverIdentity(
+                        name = outcome.account.name.ifBlank { stored.driverName },
+                        mobile = outcome.account.mobile ?: stored.driverMobile,
+                        city = outcome.account.city.ifBlank { stored.driverCity }
+                    )
+                    if (outcome.account.shortId.isNotBlank()) {
+                        prefsRepo.setCachedShortUserId(outcome.account.shortId)
+                    }
+                    if (outcome.sessionUid != currentUserId) {
+                        onIdentityUidChanged?.invoke(outcome.sessionUid)
+                    } else {
+                        repository.requestRefresh()
+                    }
+                }.onFailure { err ->
+                    _identityError.value = err.localizedMessage
+                        ?: "Could not restore your profile. Check internet and tap Retry."
+                }
+            } finally {
+                reclaimInProgress = false
             }
         }
     }
@@ -404,21 +581,32 @@ class DriverSessionViewModel(
 
     fun saveLocationFilter(config: LocationFilterConfig) {
         viewModelScope.launch {
+            // Single source of truth (v5 L1): config.enabled drives
+            // enforcement, the Ride Filters summary and its switch.
+            // Apply + cache locally first (pendingSync) so enforcement
+            // is immediate and survives offline/cold start.
             RideControlCoordinator.currentLocationFilter = config
+            prefsRepo.cacheLocationFilter(config, pendingSync = true)
             val result = repository.saveLocationFilter(currentUserId, config)
             result.onSuccess {
+                prefsRepo.cacheLocationFilter(config, pendingSync = false)
                 _statusBanner.value = "Location filter saved (${config.city.ifBlank { "All cities" }})"
             }.onFailure { err ->
-                _statusBanner.value = err.localizedMessage ?: "Failed to save location filter"
+                // Kept locally + pending: the poll retries the save and
+                // the config does not silently revert.
+                _statusBanner.value =
+                    "Location filter kept on this phone — server save failed, will retry. " +
+                        (err.localizedMessage ?: "")
             }
         }
     }
 
     fun applyReferralCode(currentCode: String, friendCode: String) {
         viewModelScope.launch {
-            val res = repository.applyFriendReferralCode(currentUserId, currentCode, friendCode)
-            res.onSuccess {
-                _statusBanner.value = "Referral code applied! 3 bonus rides will be credited once verified."
+            val res = repository.applyFriendReferralCode(currentCode, friendCode)
+            res.onSuccess { result ->
+                _statusBanner.value = result.userMessage
+                repository.requestRefresh()
             }.onFailure { err ->
                 _statusBanner.value = err.localizedMessage ?: "Could not apply referral code"
             }
@@ -438,8 +626,12 @@ class DriverSessionViewModel(
             id = "${parsed.offerId}_${System.currentTimeMillis()}",
             timestampMillis = System.currentTimeMillis(),
             platform = platform,
-            summary = "${parsed.rideType} · Base Rs ${parsed.baseFareRupees.toInt()}" +
-                (if (parsed.addOnFareRupees > 0) " (+Rs ${parsed.addOnFareRupees.toInt()} add-on)" else "") +
+            summary = "${parsed.rideType} · Rs ${parsed.effectiveFareRupees.toInt()}" +
+                (if (parsed.addOnFareRupees > 0) {
+                    " (Rs ${parsed.baseFareRupees.toInt()} + Rs ${parsed.addOnFareRupees.toInt()} add-on)"
+                } else {
+                    ""
+                }) +
                 " · ${parsed.tripKm} km",
             baseFareRupees = parsed.baseFareRupees,
             addOnFareRupees = parsed.addOnFareRupees,
@@ -489,12 +681,29 @@ class DriverSessionViewModel(
         }
     }
 
-    /** Profile screen Save: name / mobile / city. onResult(true, null) on success. */
+    /**
+     * Profile screen Save (v5): claim-based, so a number change claims
+     * that number's identity. onResult(false, message) keeps the
+     * entered values on screen with the error inline for retry.
+     */
     fun updateProfile(name: String, mobile: String, city: String, onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
-            val res = repository.updateProfile(currentUserId, name, mobile, city)
-            res.onSuccess {
-                repository.requestRefresh()
+            val res = repository.updateProfile(name, mobile, city)
+            res.onSuccess { outcome ->
+                _identityError.value = null
+                prefsRepo.setDriverIdentity(
+                    name = outcome.account.name.ifBlank { name },
+                    mobile = outcome.account.mobile ?: mobile,
+                    city = outcome.account.city.ifBlank { city }
+                )
+                if (outcome.account.shortId.isNotBlank()) {
+                    prefsRepo.setCachedShortUserId(outcome.account.shortId)
+                }
+                if (outcome.sessionUid != currentUserId) {
+                    onIdentityUidChanged?.invoke(outcome.sessionUid)
+                } else {
+                    repository.requestRefresh()
+                }
                 onResult(true, null)
             }.onFailure { err ->
                 onResult(false, err.localizedMessage ?: "Could not save profile. Check internet and try again.")

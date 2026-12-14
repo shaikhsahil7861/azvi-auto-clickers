@@ -68,6 +68,7 @@ import com.example.data.UserAccountDoc
 import com.example.domain.AppLanguage
 import com.example.domain.AppStrings
 import com.example.domain.PlanTier
+import com.example.domain.planLabel
 import com.example.ui.theme.ThemeMode
 import kotlin.math.roundToInt
 
@@ -112,7 +113,7 @@ fun SettingsScreen(
 
     val planTier = PlanTier.fromId(account?.planTier ?: "FREE")
     val planStatusText = if (account?.planActive == true) {
-        "${planTier.title} (₹${planTier.priceRupees}/${planTier.durationLabel})"
+        planLabel(planTier)
     } else {
         "Free (${account?.freeRidesUsed ?: 0}/7 used)"
     }

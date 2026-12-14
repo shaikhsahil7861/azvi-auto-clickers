@@ -108,8 +108,12 @@ class AzviAccessibilityService : AccessibilityService() {
                 id = "${parsed.offerId}_$now",
                 timestampMillis = now,
                 platform = platform,
-                summary = "${parsed.rideType} · Rs ${parsed.baseFareRupees.toInt()}" +
-                    (if (parsed.addOnFareRupees > 0) " (+Rs ${parsed.addOnFareRupees.toInt()})" else "") +
+                summary = "${parsed.rideType} · Rs ${parsed.effectiveFareRupees.toInt()}" +
+                    (if (parsed.addOnFareRupees > 0) {
+                        " (Rs ${parsed.baseFareRupees.toInt()} + Rs ${parsed.addOnFareRupees.toInt()} add-on)"
+                    } else {
+                        ""
+                    }) +
                     " · ${parsed.tripKm} km",
                 baseFareRupees = parsed.baseFareRupees,
                 addOnFareRupees = parsed.addOnFareRupees,

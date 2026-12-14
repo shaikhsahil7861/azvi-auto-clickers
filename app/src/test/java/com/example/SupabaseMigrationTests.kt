@@ -13,12 +13,9 @@ import com.example.data.locationFilterPayload
 import com.example.data.parseSessionJson
 import com.example.data.paymentInsertPayload
 import com.example.data.referralFromRow
-import com.example.data.referralInsertPayload
 import com.example.data.rideFromRow
 import com.example.data.rideInsertPayload
 import com.example.data.userAccountFromRow
-import com.example.data.userPatchPayload
-import com.example.data.userUpsertPayload
 import com.example.domain.CustomArea
 import com.example.domain.LocationFilterConfig
 import com.example.domain.ParsedRideOffer
@@ -185,44 +182,7 @@ class SupabaseMigrationTests {
         assertEquals("", account.referralCode)
     }
 
-    @Test
-    fun `userUpsertPayload keys a new row on auth uid with profile columns only`() {
-        val payload = userUpsertPayload(
-            uid = "uid-1", shortId = "AZVIUID1X", name = "Sahil",
-            mobile = "9423466908", city = "Latur", email = "", referredByCode = "AZVIB9D1FD"
-        )
-        assertEquals("uid-1", payload["id"])
-        assertEquals("AZVIUID1X", payload["short_id"])
-        assertEquals("AZVIUID1X", payload["ref_code"])
-        assertEquals("AZVIB9D1FD", payload["referred_by_code"])
-        assertEquals("9423466908", payload["mobile"])
-        // No email is collected at login, so none is sent.
-        assertFalse(payload.containsKey("email"))
-        // Plan / counter / timestamp columns are NEVER sent: role
-        // `authenticated` may not insert them (42501 on 13 Dec 2026);
-        // DB defaults + the users_guard trigger own those values.
-        listOf(
-            "plan_tier", "plan_active", "free_rides_used",
-            "bonus_rides_available", "bonus_rides_used",
-            "daily_accepted_count", "daily_accepted_date",
-            "created_at", "updated_at"
-        ).forEach { column ->
-            assertFalse("payload must not send $column", payload.containsKey(column))
-        }
-    }
 
-    @Test
-    fun `userPatchPayload only sends provided fields plus updated_at`() {
-        val payload = userPatchPayload(
-            name = "Sahil", mobile = null, city = "Latur", email = null, referredByCode = null
-        )
-        assertEquals("Sahil", payload["name"])
-        assertEquals("Latur", payload["city"])
-        assertFalse(payload.containsKey("mobile"))
-        assertFalse(payload.containsKey("plan_tier"))
-        assertFalse(payload.containsKey("plan_active"))
-        assertNotNull(payload["updated_at"])
-    }
 
     @Test
     fun `deriveShortId is stable and prefixed`() {
@@ -291,14 +251,6 @@ class SupabaseMigrationTests {
 
     // --- Referrals ---
 
-    @Test
-    fun `referralInsertPayload grants 3 bonus rides and stays pending`() {
-        val payload = referralInsertPayload("uid-1", "azvib9d1fd", "Joined with friend code")
-        assertEquals("uid-1", payload["referred_user"])
-        assertEquals("AZVIB9D1FD", payload["code"])
-        assertEquals(3, payload["bonus_rides"])
-        assertEquals("PENDING", payload["status"])
-    }
 
     @Test
     fun `referralFromRow reads the legacy column names too`() {

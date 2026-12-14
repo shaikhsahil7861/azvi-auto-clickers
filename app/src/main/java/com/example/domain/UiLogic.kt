@@ -20,9 +20,14 @@ fun isValidUtr(utr: String): Boolean {
 /** Keeps only digits, capped at the 12-digit UTR length (for the input field). */
 fun cleanUtr(raw: String): String = raw.filter { it.isDigit() }.take(12)
 
-/** "Normal · ₹149/month" — plan name with price, used in pickers and dialogs. */
+/**
+ * "Normal · ₹149/month" — plan name with price, used in pickers and dialogs.
+ * Generic legacy tiers (price 0, duration not stored server-side) show just
+ * the family name instead of an invented price.
+ */
 fun planLabel(plan: PlanTier): String =
-    "${plan.title} · ₹${plan.priceRupees}/${plan.durationLabel}"
+    if (plan.priceRupees > 0) "${plan.title} · ₹${plan.priceRupees}/${plan.durationLabel}"
+    else plan.title
 
 /** Submit button label that always shows the plan + amount being paid for. */
 fun utrSubmitLabel(plan: PlanTier): String = "Submit UTR · ${planLabel(plan)}"

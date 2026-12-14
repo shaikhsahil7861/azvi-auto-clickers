@@ -49,6 +49,7 @@ import com.example.data.UserAccountDoc
 import com.example.domain.AppStrings
 import com.example.domain.PlanTier
 import com.example.domain.RideFilterConfig
+import com.example.domain.planLabel
 import com.example.domain.rulesSummary
 import com.example.service.PermissionSnapshot
 
@@ -67,6 +68,8 @@ fun HomeScreen(
     permissions: PermissionSnapshot,
     monitoringRunning: Boolean,
     statusBanner: String?,
+    identityError: String? = null,
+    onRetryIdentity: () -> Unit = {},
     todayAcceptedCount: Int,
     todayEarningsRupees: Double,
     onDismissBanner: () -> Unit,
@@ -146,6 +149,30 @@ fun HomeScreen(
                     TextButton(onClick = onDismissBanner) {
                         Text("OK")
                     }
+                }
+            }
+        }
+
+        // Visible + retryable identity/profile error (v5): profile-save
+        // or restore failures stay here with Retry until fixed.
+        if (identityError != null) {
+            AzviSectionCard(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                borderColor = MaterialTheme.colorScheme.error
+            ) {
+                Text(
+                    text = identityError,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = onRetryIdentity,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("home_identity_retry_button")
+                ) {
+                    Text("Retry")
                 }
             }
         }
@@ -318,7 +345,7 @@ fun HomeScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${planTier.title} Plan Active (₹${planTier.priceRupees}/${planTier.durationLabel})",
+                            text = "${planLabel(planTier)} Plan Active",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )

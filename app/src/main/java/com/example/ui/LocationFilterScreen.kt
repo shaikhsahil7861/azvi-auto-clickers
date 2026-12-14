@@ -475,7 +475,7 @@ fun LocationFilterScreen(
             }
 
             Text(
-                text = "Location is never tracked and never leaves your phone.",
+                text = "Your location is never tracked. These area preferences sync to your Azvi account (Supabase) so they restore with your mobile number, and a copy stays cached on this phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

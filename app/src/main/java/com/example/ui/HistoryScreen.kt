@@ -177,15 +177,22 @@ private fun AcceptedRideCard(ride: AcceptedRideDoc) {
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
-                // History displays the BASE fare per Section 7 & 12
+                // History headline is the EFFECTIVE fare (v5); the
+                // base + add-on breakdown sits under it. Legacy rows
+                // with no effective fare fall back to base + add-on.
+                val effectiveFare = if (ride.effectiveFareRupees > 0.0) {
+                    ride.effectiveFareRupees
+                } else {
+                    ride.baseFareRupees + ride.addOnFareRupees
+                }
                 Text(
-                    text = "₹${ride.baseFareRupees.toInt()}",
+                    text = "₹${effectiveFare.toInt()}",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
                 if (ride.addOnFareRupees > 0.0) {
                     Text(
-                        text = "+₹${ride.addOnFareRupees.toInt()} add-on",
+                        text = "₹${ride.baseFareRupees.toInt()} + ₹${ride.addOnFareRupees.toInt()} add-on",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary
                     )

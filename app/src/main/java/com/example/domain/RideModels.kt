@@ -71,6 +71,13 @@ enum class PlanTier(
     val isPremium: Boolean
 ) {
     FREE("FREE", "Free Trial", 0, "7 rides FREE", null, "", false),
+    // Legacy server rows (old system) carry plan_tier 'normal' / 'premium'
+    // with no duration. These generic tiers represent that family honestly:
+    // Normal still caps at 30 confirmed rides/day, Premium is unlimited,
+    // and price 0 means "duration/price not stored on the row" — the UI
+    // must not invent a ₹/duration for them (see planLabel).
+    NORMAL("NORMAL", "Normal", 0, "active plan", 30, "", false),
+    PREMIUM("PREMIUM", "Premium", 0, "active plan", null, "", true),
     NORMAL_DAY("NORMAL_DAY", "Normal", 9, "day", 30, "normal_day", false),
     NORMAL_WEEK("NORMAL_WEEK", "Normal", 49, "week", 30, "normal_week", false),
     NORMAL_MONTH("NORMAL_MONTH", "Normal", 149, "month", 30, "normal_month", false),
@@ -79,7 +86,14 @@ enum class PlanTier(
     PREMIUM_MONTH("PREMIUM_MONTH", "Premium", 200, "month", null, "premium_month", true);
 
     companion object {
-        fun fromId(id: String): PlanTier = entries.firstOrNull { it.id == id } ?: FREE
+        /**
+         * Accepts canonical ids plus the legacy lowercase family values
+         * ('normal' / 'premium' / 'free') stored by the old system.
+         */
+        fun fromId(id: String): PlanTier {
+            val normalized = id.trim().uppercase().replace('-', '_').replace(' ', '_')
+            return entries.firstOrNull { it.id == normalized } ?: FREE
+        }
         val purchasablePlans: List<PlanTier> = listOf(
             NORMAL_DAY, NORMAL_WEEK, NORMAL_MONTH,
             PREMIUM_DAY, PREMIUM_WEEK, PREMIUM_MONTH
@@ -114,6 +128,13 @@ data class RideFilterConfig(
     val minRsPerKm: Double = 20.0,
     val minRsPerHourEnabled: Boolean = false,
     val minRsPerHour: Double = 250.0,
+    /**
+     * Legacy mirror of LocationFilterConfig.enabled, kept only so old
+     * stored preferences still parse. It is NOT an enforcement gate any
+     * more (v5 L1 fix): locationFilter.enabled is the single source of
+     * truth, and RideOfferEvaluator ignores this flag. Saving the
+     * location filter keeps this mirror in sync for display compat.
+     */
     val zoneFilterEnabled: Boolean = false,
     val allowedRideTypes: Map<RidePlatform, Set<String>> = mapOf(
         RidePlatform.RAPIDO to setOf("Auto"),

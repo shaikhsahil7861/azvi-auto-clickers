@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.AppLanguage
 import com.example.domain.DebugOfferLogEntry
+import com.example.domain.LocationFilterConfig
 import com.example.domain.RideFilterConfig
 import com.example.domain.RidePlatform
 import com.example.ui.theme.ThemeMode
@@ -23,7 +24,22 @@ import org.json.JSONObject
 private val Context.azviDataStore: DataStore<Preferences> by preferencesDataStore(name = "azvi_preferences")
 
 data class LocalAppSettings(
+    /** False only for the pre-DataStore initial value; true once read. */
+    val settingsLoaded: Boolean = false,
     val onboardingCompleted: Boolean = false,
+    // Number-based permanent identity (v5): name/mobile/city persisted at
+    // login so every app start re-claims the same number and restores the
+    // same profile/plan/history — reinstall included (driver re-enters
+    // the number once, server restores everything).
+    val driverName: String = "",
+    val driverMobile: String = "",
+    val driverCity: String = "",
+    // Location-filter cache (v5): offline/cold-start fallback; the
+    // config itself syncs to Supabase. pendingSync means the local copy
+    // is newer than the server's and must be kept + retried, never
+    // silently reverted by the next poll.
+    val locationFilterCache: LocationFilterConfig? = null,
+    val locationFilterPendingSync: Boolean = false,
     val language: AppLanguage = AppLanguage.ENGLISH,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val showFloatingWidget: Boolean = true,
@@ -72,6 +88,11 @@ class AppPreferencesRepository(private val context: Context) {
         val ALERT_VIBRATION_ENABLED = booleanPreferencesKey("alert_vibration_enabled")
         val SEEN_OFFER_IDS = stringSetPreferencesKey("seen_offer_ids")
         val DEBUG_OFFER_LOG_JSON = stringPreferencesKey("debug_offer_log_json")
+        val DRIVER_NAME = stringPreferencesKey("driver_name")
+        val DRIVER_MOBILE = stringPreferencesKey("driver_mobile")
+        val DRIVER_CITY = stringPreferencesKey("driver_city")
+        val LOCATION_FILTER_CACHE_JSON = stringPreferencesKey("location_filter_cache_json")
+        val LOCATION_FILTER_PENDING_SYNC = booleanPreferencesKey("location_filter_pending_sync")
     }
 
     val settingsFlow: Flow<LocalAppSettings> = context.azviDataStore.data.map { prefs ->
@@ -97,7 +118,13 @@ class AppPreferencesRepository(private val context: Context) {
         )
 
         LocalAppSettings(
+            settingsLoaded = true,
             onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: false,
+            driverName = prefs[Keys.DRIVER_NAME] ?: "",
+            driverMobile = prefs[Keys.DRIVER_MOBILE] ?: "",
+            driverCity = prefs[Keys.DRIVER_CITY] ?: "",
+            locationFilterCache = locationFilterFromCacheJson(prefs[Keys.LOCATION_FILTER_CACHE_JSON]),
+            locationFilterPendingSync = prefs[Keys.LOCATION_FILTER_PENDING_SYNC] ?: false,
             language = AppLanguage.fromCode(prefs[Keys.LANGUAGE_CODE] ?: "en"),
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.name)
@@ -154,6 +181,46 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setCachedShortUserId(shortId: String) {
         context.azviDataStore.edit { it[Keys.CACHED_SHORT_UID] = shortId }
+    }
+
+    /** Persists the claimed identity at login / profile save (v5). */
+    suspend fun setDriverIdentity(name: String, mobile: String, city: String) {
+        context.azviDataStore.edit { prefs ->
+            prefs[Keys.DRIVER_NAME] = name.trim()
+            prefs[Keys.DRIVER_MOBILE] = normalizeIndianMobile(mobile) ?: mobile.trim()
+            prefs[Keys.DRIVER_CITY] = city.trim()
+        }
+    }
+
+    /**
+     * Sign-out: forget the stored identity and location cache so the
+     * next driver/number starts clean. Ride-filter preferences stay.
+     */
+    suspend fun clearDriverIdentity() {
+        context.azviDataStore.edit { prefs ->
+            prefs.remove(Keys.DRIVER_NAME)
+            prefs.remove(Keys.DRIVER_MOBILE)
+            prefs.remove(Keys.DRIVER_CITY)
+            prefs.remove(Keys.CACHED_SHORT_UID)
+            prefs.remove(Keys.LOCATION_FILTER_CACHE_JSON)
+            prefs.remove(Keys.LOCATION_FILTER_PENDING_SYNC)
+        }
+    }
+
+    /** Caches the location filter locally; pendingSync until server confirms. */
+    suspend fun cacheLocationFilter(config: LocationFilterConfig, pendingSync: Boolean) {
+        context.azviDataStore.edit { prefs ->
+            prefs[Keys.LOCATION_FILTER_CACHE_JSON] = locationFilterToCacheJson(config)
+            prefs[Keys.LOCATION_FILTER_PENDING_SYNC] = pendingSync
+            // Legacy mirror only (v5 L1): enforcement reads
+            // locationFilter.enabled; keep the old flag in sync so no
+            // stale second switch can confuse display or old builds.
+            prefs[Keys.ZONE_FILTER_ENABLED] = config.enabled
+        }
+    }
+
+    suspend fun setLocationFilterPendingSync(pendingSync: Boolean) {
+        context.azviDataStore.edit { it[Keys.LOCATION_FILTER_PENDING_SYNC] = pendingSync }
     }
 
     suspend fun saveRideFilterConfig(config: RideFilterConfig) {

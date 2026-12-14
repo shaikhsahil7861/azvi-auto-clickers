@@ -65,6 +65,7 @@ fun RideFiltersScreen(
     permissions: PermissionSnapshot,
     helperRunning: Boolean,
     onUpdateFilter: (RideFilterConfig) -> Unit,
+    onToggleLocationFilter: (Boolean) -> Unit,
     onOpenLocationFilter: () -> Unit,
     onOpenRideTypes: () -> Unit,
     onOpenHelperSetup: () -> Unit,
@@ -378,9 +379,13 @@ fun RideFiltersScreen(
                             )
                         }
                     }
+                    // Single source of truth (v5 L1): this switch IS
+                    // locationFilter.enabled — the same flag the
+                    // Location Filter screen saves and the evaluator
+                    // enforces. No second zone switch to forget.
                     Switch(
-                        checked = filter.zoneFilterEnabled,
-                        onCheckedChange = { onUpdateFilter(filter.copy(zoneFilterEnabled = it)) },
+                        checked = locationFilter.enabled,
+                        onCheckedChange = onToggleLocationFilter,
                         modifier = Modifier.testTag("home_zone_filter_switch")
                     )
                 }

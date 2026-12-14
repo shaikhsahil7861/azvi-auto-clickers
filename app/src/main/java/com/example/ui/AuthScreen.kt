@@ -52,9 +52,12 @@ import com.example.domain.AppStrings
 
 /**
  * Login pages (v1.5.6): Name + Mobile Number + City only.
- * No Google sign-in, no email, no password. On Continue the driver is
- * signed in anonymously with Supabase (v1.5.7) and the profile (name,
- * mobile, city) is saved to public.users; see MainActivity + AzviViewModels.
+ * No Google sign-in, no email, no password.
+ * v5: the mobile number IS the permanent identity — Continue runs
+ * claim_mobile_identity, so the same number always restores the same
+ * profile/plan/history (reinstall included). An optional referral code
+ * entered here is applied after the claim. Entered values stay on
+ * screen when login fails, ready to retry.
  */
 private fun cleanMobileDigits(raw: String): String {
     val digits = raw.filter { it.isDigit() }
@@ -68,15 +71,26 @@ private fun cleanMobileDigits(raw: String): String {
 @Composable
 fun AuthScreen(
     strings: AppStrings,
-    onContinue: (name: String, mobile: String, city: String, onError: (String) -> Unit, onDone: () -> Unit) -> Unit,
+    initialName: String = "",
+    initialMobile: String = "",
+    initialCity: String = "",
+    onContinue: (
+        name: String,
+        mobile: String,
+        city: String,
+        referralCode: String?,
+        onError: (String) -> Unit,
+        onDone: () -> Unit
+    ) -> Unit,
     onOpenTerms: () -> Unit,
     onOpenPrivacy: () -> Unit
 ) {
     val context = LocalContext.current
 
-    var name by rememberSaveable { mutableStateOf("") }
-    var mobile by rememberSaveable { mutableStateOf("") }
-    var city by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    var mobile by rememberSaveable { mutableStateOf(initialMobile) }
+    var city by rememberSaveable { mutableStateOf(initialCity) }
+    var referralCode by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -168,6 +182,18 @@ fun AuthScreen(
                         .testTag("auth_city_input")
                 )
 
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = referralCode,
+                    onValueChange = { referralCode = it.uppercase(); errorMessage = null },
+                    label = { Text("Referral code (optional)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_referral_input")
+                )
+
                 if (errorMessage != null) {
                     Spacer(Modifier.height(12.dp))
                     Surface(
@@ -207,6 +233,7 @@ fun AuthScreen(
                             trimmedName,
                             cleanMobile,
                             trimmedCity,
+                            referralCode.trim().takeIf { it.isNotBlank() },
                             { msg ->
                                 isLoading = false
                                 errorMessage = msg
@@ -236,7 +263,7 @@ fun AuthScreen(
 
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Continuing is free. Choose a plan afterwards to switch ride monitoring on.",
+                    text = "Continuing is free. Your mobile number is your Azvi identity — the same number always restores your plan and history, even after reinstall.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center

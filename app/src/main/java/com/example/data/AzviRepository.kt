@@ -24,6 +24,14 @@ import java.util.Locale
 // reaches the app. See MIGRATION-13-DEC-2026.md.
 // ---------------------------------------------------------------------------
 
+/** Result of a successful claim at login/restore/profile-save. */
+data class ClaimLoginOutcome(
+    val account: UserAccountDoc,
+    val identity: ClaimIdentityInfo,
+    val sessionUid: String,
+    val referralMessage: String? = null
+)
+
 class AzviRepository(
     private val bridge: SupabaseBridge
 ) {
@@ -46,15 +54,55 @@ class AzviRepository(
         bridge.currentUid()
             ?: throw IllegalStateException("User must be signed in before accessing Supabase.")
 
-    /** Poll loop: fetch now, then on refresh signal or every POLL_INTERVAL_MS. */
-    private fun <T> pollingFlow(fetch: suspend () -> T): Flow<T> = flow {
+    /**
+     * Poll loop: fetch now, then on refresh signal or every
+     * POLL_INTERVAL_MS. A failed fetch NEVER kills the flow: the last
+     * value stays on screen, the error is reported via [onFetchError]
+     * (account flow uses it to trigger identity re-claim), and the next
+     * cycle retries — a transient network/HTTP error must not blank
+     * the account, disable the location filter, or strand the UI in a
+     * permanent Error state.
+     */
+    private fun <T> pollingFlow(
+        onFetchError: ((Exception) -> Unit)? = null,
+        fetch: suspend () -> T
+    ): Flow<T> = flow {
         while (true) {
-            emit(fetch())
+            try {
+                emit(fetch())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onFetchError?.invoke(e)
+            }
             withTimeoutOrNull(POLL_INTERVAL_MS) { refreshSignal.first() }
         }
     }
 
-    fun observeUserAccount(userId: String): Flow<UserAccountDoc?> = pollingFlow {
+    // Location filter local truth (v5): last-known config (seeded from
+    // the DataStore cache) and a pending local save the server has not
+    // confirmed yet. Fetch errors keep last-known; a pending save is
+    // retried on every poll and never silently reverted by server data.
+    @Volatile
+    private var lastKnownLocationFilter: LocationFilterConfig? = null
+
+    @Volatile
+    private var pendingLocationFilter: LocationFilterConfig? = null
+
+    fun seedCachedLocationFilter(config: LocationFilterConfig?, pendingSync: Boolean) {
+        if (config != null) {
+            lastKnownLocationFilter = config
+            if (pendingSync) pendingLocationFilter = config
+        }
+    }
+
+    /** True while a local location-filter save awaits server confirmation. */
+    fun hasPendingLocationFilter(): Boolean = pendingLocationFilter != null
+
+    fun observeUserAccount(
+        userId: String,
+        onFetchError: ((Exception) -> Unit)? = null
+    ): Flow<UserAccountDoc?> = pollingFlow(onFetchError) {
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch" }
         try {
@@ -96,14 +144,33 @@ class AzviRepository(
     fun observeLocationFilter(userId: String): Flow<LocationFilterConfig> = pollingFlow {
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch" }
+        // A local save the server has not confirmed yet wins over server
+        // data and is retried here; only a confirmed save clears it, so
+        // a failed save never silently reverts on the next poll.
+        pendingLocationFilter?.let { pending ->
+            try {
+                bridge.upsertLocationFilterRow(locationFilterPayload(uid, pending))
+                pendingLocationFilter = null
+                lastKnownLocationFilter = pending
+                return@pollingFlow pending
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@pollingFlow pending
+            }
+        }
         try {
-            bridge.fetchLocationFilterRow(uid)?.let { locationFilterFromRow(it) }
-                ?: LocationFilterConfig()
+            val fetched = bridge.fetchLocationFilterRow(uid)?.let { locationFilterFromRow(it) }
+            // Server-confirmed row (or confirmed absence) is the truth.
+            val config = fetched ?: LocationFilterConfig()
+            lastKnownLocationFilter = config
+            config
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleSupabaseError(e, OperationType.GET, "location_filters?user_id=$uid")
-            throw e
+            // Fetch HTTP/network error: keep last-known config instead of
+            // a disabled default (enforcement must not silently drop).
+            lastKnownLocationFilter ?: throw e
         }
     }
 
@@ -113,56 +180,59 @@ class AzviRepository(
         return bridge.fetchUserRow(uid)?.let { userAccountFromRow(it) }
     }
 
-    suspend fun ensureUserAccount(
-        userId: String,
-        email: String,
-        mobile: String?,
-        referredByCode: String?,
-        name: String = "",
-        city: String = ""
-    ): Result<UserAccountDoc> {
-        val docPath = "users/$userId"
+    /**
+     * Number-based permanent identity (v5): the ONLY profile write path
+     * at login. Anonymous session -> claim_mobile_identity(mobile, name,
+     * city) -> canonical account restored/created server-side. There is
+     * deliberately no direct INSERT/PATCH fallback and no blank-profile
+     * insert: a claim failure is returned to the caller, which keeps the
+     * driver on the login screen with entered values intact.
+     *
+     * When a referral code was entered at login it is applied AFTER a
+     * successful claim via apply_referral {p_code}; its ok/reason is
+     * returned in [ClaimLoginOutcome.referralMessage] for display and
+     * never blocks the login itself.
+     */
+    suspend fun claimIdentity(
+        name: String,
+        mobile: String,
+        city: String,
+        referralCode: String? = null
+    ): Result<ClaimLoginOutcome> {
         return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user changed; refusing cross-user write." }
-            val existing = bridge.fetchUserRow(uid)?.let { userAccountFromRow(it) }
-            if (existing == null) {
-                val shortId = deriveShortId(uid)
-                val cleanRef = referredByCode?.trim()?.uppercase(Locale.US)
-                    ?.takeIf { it.length >= 4 && it != shortId }
-                bridge.upsertUserRow(
-                    userUpsertPayload(uid, shortId, name, mobile, city, email, cleanRef)
-                )
-                if (cleanRef != null) {
-                    recordReferralEntry(uid, cleanRef, "Joined with friend code")
-                }
-            } else {
-                val cleanRef = referredByCode?.trim()?.uppercase(Locale.US)?.takeIf { it.length >= 4 }
-                val effectiveRef =
-                    if (existing.referredByCode.isNullOrBlank() && cleanRef != null && cleanRef != existing.referralCode) cleanRef
-                    else null
-                bridge.patchUserRow(
-                    uid,
-                    userPatchPayload(
-                        name = name.takeIf { it.isNotBlank() },
-                        mobile = mobile,
-                        city = city.takeIf { it.isNotBlank() },
-                        email = email.takeIf { it.isNotBlank() },
-                        referredByCode = effectiveRef
+            require(name.trim().length >= 2) { "Please enter your name" }
+            require(normalizeIndianMobile(mobile) != null) {
+                "Please enter a valid 10-digit mobile number"
+            }
+            require(city.trim().length >= 2) { "Please enter your city" }
+            val claim = bridge.claimMobileIdentity(mobile, name, city).getOrThrow()
+            var referralMessage: String? = null
+            val cleanRef = referralCode?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotBlank() }
+            if (cleanRef != null) {
+                referralMessage = if (cleanRef.equals(claim.account.referralCode, ignoreCase = true)) {
+                    "You cannot apply your own referral code."
+                } else {
+                    bridge.applyReferral(cleanRef).fold(
+                        onSuccess = { it.userMessage },
+                        onFailure = { err ->
+                            err.localizedMessage
+                                ?: "Could not apply referral code. You can retry from Refer & Earn."
+                        }
                     )
-                )
-                if (effectiveRef != null) {
-                    recordReferralEntry(uid, effectiveRef, "Joined with friend code")
                 }
             }
-
-            val account = bridge.fetchUserRow(uid)?.let { userAccountFromRow(it) }
-                ?: UserAccountDoc(userId = uid, shortId = deriveShortId(uid), email = email)
-            Result.success(account)
+            Result.success(
+                ClaimLoginOutcome(
+                    account = claim.account,
+                    identity = claim.identity,
+                    sessionUid = claim.sessionUid,
+                    referralMessage = referralMessage
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleSupabaseError(e, OperationType.WRITE, docPath)
+            handleSupabaseError(e, OperationType.WRITE, "rpc/claim_mobile_identity")
             Result.failure(e)
         }
     }
@@ -187,14 +257,23 @@ class AzviRepository(
 
     suspend fun saveLocationFilter(userId: String, config: LocationFilterConfig): Result<Unit> {
         val docPath = "location_filters?user_id=$userId"
+        // Local truth first: enforcement uses this config immediately and
+        // keeps using it until the server confirms the save.
+        lastKnownLocationFilter = config
+        pendingLocationFilter = config
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user changed" }
             bridge.upsertLocationFilterRow(locationFilterPayload(uid, config))
+            pendingLocationFilter = null
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // pendingLocationFilter stays set: observeLocationFilter
+            // retries the save and keeps emitting the local config, so
+            // the failure is visible (caller banner) and never silently
+            // reverts on the next poll.
             handleSupabaseError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
@@ -282,59 +361,46 @@ class AzviRepository(
         }
     }
 
-    /** Profile screen Save: patches name/mobile/city on the driver's users row. */
+    /**
+     * Profile screen Save (v5): goes through claim_mobile_identity, the
+     * same identity path as login. Editing name/city re-claims the same
+     * number; changing the number claims that number's identity (its
+     * plan/history restore, session may switch uid — the caller must
+     * adopt [ClaimLoginOutcome.sessionUid]). Failure is returned to the
+     * Profile screen, which shows it inline and keeps entered values
+     * for retry — never a transient banner only.
+     */
     suspend fun updateProfile(
-        userId: String,
         name: String,
         mobile: String,
         city: String
-    ): Result<Unit> {
-        val docPath = "users/$userId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user changed" }
-            require(name.trim().length >= 2) { "Please enter your name" }
-            require(mobile.filter { it.isDigit() }.length >= 10) { "Please enter a valid mobile number" }
-            require(city.trim().isNotEmpty()) { "Please enter your city" }
-            bridge.patchUserRow(
-                uid,
-                userPatchPayload(
-                    name = name.trim(), mobile = mobile.trim(), city = city.trim(),
-                    email = null, referredByCode = null
-                )
-            )
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleSupabaseError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
-    }
+    ): Result<ClaimLoginOutcome> = claimIdentity(name, mobile, city)
 
+    /**
+     * Refer & Earn apply (v5): apply_referral {p_code} only, ok/reason
+     * surfaced verbatim to the driver. No direct referred_by_code patch
+     * and no direct referrals insert fallback.
+     */
     suspend fun applyFriendReferralCode(
-        userId: String,
         currentCode: String,
         friendCode: String
-    ): Result<Unit> {
-        val docPath = "users/$userId"
+    ): Result<ReferralApplyResult> {
         return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user changed" }
             val normalized = friendCode.trim().uppercase(Locale.US)
             require(normalized.length in 4..24) { "Referral code must be 4-24 characters" }
-            require(!normalized.equals(currentCode, ignoreCase = true)) { "You cannot apply your own referral code" }
-
-            bridge.patchUserRow(
-                uid,
-                mapOf("referred_by_code" to normalized, "updated_at" to isoNow())
-            )
-            recordReferralEntry(uid, normalized, "Applied friend code")
-            Result.success(Unit)
+            require(!normalized.equals(currentCode, ignoreCase = true)) {
+                "You cannot apply your own referral code"
+            }
+            val result = bridge.applyReferral(normalized).getOrThrow()
+            if (result.ok) {
+                Result.success(result)
+            } else {
+                Result.failure(IllegalStateException(result.userMessage))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleSupabaseError(e, OperationType.UPDATE, docPath)
+            handleSupabaseError(e, OperationType.UPDATE, "rpc/apply_referral")
             Result.failure(e)
         }
     }
@@ -363,10 +429,6 @@ class AzviRepository(
             handleSupabaseError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
-    }
-
-    private suspend fun recordReferralEntry(uid: String, friendCode: String, label: String) {
-        bridge.insertReferralRow(referralInsertPayload(uid, friendCode, label))
     }
 
     companion object {

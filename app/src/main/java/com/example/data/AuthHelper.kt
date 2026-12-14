@@ -2,7 +2,6 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -10,59 +9,18 @@ import kotlinx.coroutines.launch
 // Login is Name + Mobile Number + City (no Google sign-in since v1.5.6,
 // no email, no password, no OTP).
 // v1.5.7: the driver is signed in ANONYMOUSLY WITH SUPABASE
-// (POST /auth/v1/signup, empty body — see SupabaseAuth.kt). The Supabase
-// auth uid becomes the app's user id; the profile (name, mobile, city) is
-// saved to public.users by AzviRepository.ensureUserAccount. The session
-// (access + refresh token) is stored in private SharedPreferences so a
-// returning driver goes straight to Home.
+// (POST /auth/v1/signup, empty body — see SupabaseAuth.kt).
+// v5: identity is the MOBILE NUMBER, not the anonymous uid. Login and
+// every app start run claim_mobile_identity (SupabaseBridge /
+// AzviRepository.claimIdentity), which binds the current anonymous
+// session to the canonical users row for that number and restores
+// profile/plan/counters/history — reinstall included. Name/mobile/city
+// persist in DataStore; the session tokens live in private
+// SharedPreferences.
 // Anonymous sign-ins must be ENABLED in the Supabase dashboard
 // (Authentication -> Sign In / Providers); otherwise sign-in fails with
 // error code `anonymous_provider_disabled`.
 // ---------------------------------------------------------------------------
-
-fun ensureAnonymousSignIn(
-    context: Context,
-    sessionStore: SupabaseSessionStore,
-    authClient: SupabaseAuthClient,
-    onAuthSuccess: (String) -> Unit,
-    onAuthError: (String) -> Unit,
-    scope: CoroutineScope
-) {
-    scope.launch {
-        try {
-            val now = System.currentTimeMillis() / 1000
-            val stored = sessionStore.load()
-            if (stored != null && !isSessionExpired(stored, now)) {
-                onAuthSuccess(stored.userId)
-                return@launch
-            }
-            if (stored != null && stored.refreshToken.isNotBlank()) {
-                val refreshed = authClient.refreshSession(stored)
-                if (refreshed.isSuccess) {
-                    val session = refreshed.getOrThrow()
-                    sessionStore.save(session)
-                    onAuthSuccess(session.userId)
-                    return@launch
-                }
-                Log.w("Auth", "Supabase refresh failed; signing in anonymously again")
-            }
-            val fresh = authClient.signInAnonymously()
-            if (fresh.isSuccess) {
-                val session = fresh.getOrThrow()
-                sessionStore.save(session)
-                onAuthSuccess(session.userId)
-            } else {
-                throw fresh.exceptionOrNull()
-                    ?: IllegalStateException("Sign-in could not be completed. Please try again.")
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("Auth", "Anonymous sign-in failed", e)
-            onAuthError(e.localizedMessage ?: "Sign-in could not be completed. Please try again.")
-        }
-    }
-}
 
 fun signOutUser(
     context: Context,

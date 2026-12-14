@@ -9,8 +9,26 @@ object RideOfferParser {
         option = RegexOption.IGNORE_CASE
     )
 
+    // Add-on vocabulary (A3): English labels + Hindi अतिरिक्त.
+    // NOTE (A4): "plus" is deliberately NOT an amount-first label.
+    // "₹45 plus ₹10" means base 45, add-on 10 — the amount BEFORE "plus"
+    // is the base fare, so only label-before-amount ("plus ₹10") counts.
+    // Amount-first ("₹10 add-on") stays valid for true add-on labels.
+    // NOTE (A5): the captured amount must not be followed by "km", so
+    // "₹45 + ₹10 add-on 2.6 km" never swallows the 2.6 km trip distance
+    // as a second add-on.
+    private const val ADD_ON_LABEL =
+        """(?:add[-\s]?on|extra|tip|bonus|incentive|additional|added|surge|अतिरिक्त)"""
+
+    // (?![A-Za-z]) instead of \b after the label: Java \b is ASCII-only
+    // and never matches after Devanagari अतिरिक्त.
     private val addOnSnippetRegex = Regex(
-        pattern = """(?:₹|rs\.?|inr)\s*(\d+(?:\.\d+)?)\s*(?:add[-\s]?on|plus|extra|tip)|(?:\+|add[-\s]?on|plus|extra|tip)\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)""",
+        pattern = """(?:₹|rs\.?|inr)\s*(\d+(?:\.\d+)?)(?![\d.])\s*$ADD_ON_LABEL(?![A-Za-z])|(?:\+|plus|$ADD_ON_LABEL)\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)(?![\d.])(?!\s*km\b)""",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private val addOnLabelRegex = Regex(
+        pattern = ADD_ON_LABEL,
         option = RegexOption.IGNORE_CASE
     )
 
@@ -116,8 +134,49 @@ object RideOfferParser {
         val alreadyIncluded: Boolean
     )
 
+    /**
+     * A2: some cards put the add-on label on its own line with the amount
+     * on the next line ("Add-on\n₹10\nFare ₹45"), or the amount first and
+     * the label alone on the next line ("₹10\nAdd-on\nFare ₹45"). Join
+     * those pairs before fare-line filtering, otherwise the label line is
+     * dropped and the add-on amount is lost / read as a plain fare.
+     */
+    private fun joinAddOnLabelLines(lines: List<String>): List<String> {
+        val joined = mutableListOf<String>()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val next = lines.getOrNull(i + 1)
+            val lineIsLabelOnly = addOnLabelRegex.containsMatchIn(line) &&
+                !currencyRegex.containsMatchIn(line) &&
+                line.none { it.isDigit() }
+            val nextIsLabelOnly = next != null && addOnLabelRegex.containsMatchIn(next) &&
+                !currencyRegex.containsMatchIn(next) &&
+                next.none { it.isDigit() }
+            when {
+                // "Add-on" + "₹10" -> "Add-on ₹10"
+                lineIsLabelOnly && next != null -> {
+                    joined.add("$line $next")
+                    i += 2
+                }
+                // "₹10" + "Add-on" -> "₹10 Add-on"
+                nextIsLabelOnly && currencyRegex.containsMatchIn(line) -> {
+                    joined.add("$line $next")
+                    i += 2
+                }
+                else -> {
+                    joined.add(line)
+                    i += 1
+                }
+            }
+        }
+        return joined
+    }
+
     fun parseFareComponents(rawText: String): FareComponents? {
-        val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val lines = joinAddOnLabelLines(
+            rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        )
         val fareLines = lines.filter { line ->
             currencyRegex.containsMatchIn(line) || addOnSnippetRegex.containsMatchIn(line)
         }
@@ -125,10 +184,17 @@ object RideOfferParser {
 
         val alreadyIncluded = includedMarkerRegex.containsMatchIn(targetText)
 
-        // Extract add-on amount(s) explicitly labelled as add-on / plus / extra / tip
+        // Extract add-on amount(s) explicitly labelled as add-on / plus /
+        // extra / tip / bonus / incentive / additional / added / surge /
+        // अतिरिक्त. Overlapping matches (e.g. "+ ₹10" inside
+        // "+ ₹10 add-on") count once.
         var addOnAmount = 0.0
         val addOnRanges = mutableListOf<IntRange>()
         addOnSnippetRegex.findAll(targetText).forEach { match ->
+            val overlapsAccepted = addOnRanges.any { range ->
+                match.range.first <= range.last && range.first <= match.range.last
+            }
+            if (overlapsAccepted) return@forEach
             val num = (match.groupValues[1].ifEmpty { match.groupValues[2] }).toDoubleOrNull()
             if (num != null && num > 0.0) {
                 addOnAmount += num
@@ -167,7 +233,16 @@ object RideOfferParser {
 
         val primaryFare = fareCandidates.maxOrNull() ?: return null
 
-        return if (alreadyIncluded && addOnAmount > 0.0 && primaryFare >= addOnAmount) {
+        // A1: total-shown cards print base, add-on AND the total, e.g.
+        // "Rs 100 + Rs 10 add-on (total Rs 110)". Candidates are then
+        // [100, 110] with add-on 10; taking max as base would double-count
+        // to 120. If some other candidate + add-on equals the max, the max
+        // IS the effective total and base = total - add-on.
+        val totalShown = addOnAmount > 0.0 && fareCandidates.any { candidate ->
+            candidate < primaryFare && abs(candidate + addOnAmount - primaryFare) < 0.01
+        }
+
+        return if ((alreadyIncluded || totalShown) && addOnAmount > 0.0 && primaryFare >= addOnAmount) {
             // "Rs 110 incl. Rs 10 add-on" -> effective = 110, base = 100, addOn = 10 (no double-counting!)
             FareComponents(
                 baseFareRupees = primaryFare - addOnAmount,

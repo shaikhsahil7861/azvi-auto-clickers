@@ -39,7 +39,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,9 +72,21 @@ fun ProfileScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    var name by remember(account?.name) { mutableStateOf(account?.name.orEmpty()) }
-    var mobile by remember(account?.mobile) { mutableStateOf(account?.mobile.orEmpty()) }
-    var city by remember(account?.city) { mutableStateOf(account?.city.orEmpty()) }
+    // Entered values are kept across account refreshes and save
+    // failures (v5): fields initialise once and only auto-fill while
+    // still blank, so a failed save never wipes what the driver typed.
+    var name by rememberSaveable { mutableStateOf(account?.name.orEmpty()) }
+    var mobile by rememberSaveable { mutableStateOf(account?.mobile.orEmpty()) }
+    var city by rememberSaveable { mutableStateOf(account?.city.orEmpty()) }
+    LaunchedEffect(account?.name) {
+        if (name.isBlank() && !account?.name.isNullOrBlank()) name = account.name.orEmpty()
+    }
+    LaunchedEffect(account?.mobile) {
+        if (mobile.isBlank() && !account?.mobile.isNullOrBlank()) mobile = account.mobile.orEmpty()
+    }
+    LaunchedEffect(account?.city) {
+        if (city.isBlank() && !account?.city.isNullOrBlank()) city = account.city.orEmpty()
+    }
     var saving by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }

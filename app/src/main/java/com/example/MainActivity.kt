@@ -1,7 +1,6 @@
 package com.example
 
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -41,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -137,96 +137,152 @@ fun AzviRootApp() {
     )
 
     val localSettings by appSettingsViewModel.settings.collectAsStateWithLifecycle()
-    val permissions by appSettingsViewModel.permissions.collectAsStateWithLifecycle()
     val strings = remember(localSettings.language) { LocalizedStrings.get(localSettings.language) }
 
-    // Supabase session (v1.5.7): the stored anonymous session's uid, or null
-    // when signed out. Returning drivers already have a stored session and
-    // go straight to Home; new drivers fill the Name + Mobile + City form.
+    // v5 number-based permanent identity: the mobile number stored in
+    // DataStore is the identity. Every app start re-claims it
+    // (claim_mobile_identity) before Home — restoring the same
+    // profile/plan/history even if the anonymous session died or the
+    // app was reinstalled (driver re-enters the number once). No stored
+    // number -> login screen; a blank profile is never inserted.
     val sessionStore = remember { SharedPreferencesSessionStore(context.applicationContext) }
-    var currentUid by remember { mutableStateOf(sessionStore.load()?.userId) }
+    var currentUid by remember { mutableStateOf<String?>(null) }
+    var restoring by remember { mutableStateOf(false) }
+    var restoreError by remember { mutableStateOf<String?>(null) }
+    var useDifferentNumber by remember { mutableStateOf(false) }
+    var loginNotice by remember { mutableStateOf<String?>(null) }
+    var authLegalOverlay by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         appSettingsViewModel.refreshPermissions(context)
-        // No auto sign-in attempt: returning users are already signed in
-        // (stored Supabase session above); new users fill the
-        // Name + Mobile Number + City login form.
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         appSettingsViewModel.refreshPermissions(context)
     }
 
-    var pendingProfileHintName by remember { mutableStateOf<String?>(null) }
-    var pendingProfileHintMobile by remember { mutableStateOf<String?>(null) }
-    var pendingProfileHintCity by remember { mutableStateOf<String?>(null) }
-    var authLegalOverlay by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(
+        localSettings.settingsLoaded,
+        localSettings.onboardingCompleted,
+        localSettings.driverMobile,
+        currentUid,
+        useDifferentNumber,
+        restoreError
+    ) {
+        if (localSettings.settingsLoaded &&
+            localSettings.onboardingCompleted &&
+            localSettings.driverMobile.isNotBlank() &&
+            currentUid == null &&
+            !useDifferentNumber &&
+            !restoring &&
+            restoreError == null
+        ) {
+            restoring = true
+            appSettingsViewModel.restoreIdentity(
+                context = context,
+                onError = { message ->
+                    restoring = false
+                    restoreError = message
+                },
+                onSuccess = { uid ->
+                    restoring = false
+                    currentUid = uid
+                }
+            )
+        }
+    }
 
     val layoutDirection = if (localSettings.language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
         AzviTheme(themeMode = localSettings.themeMode) {
-            if (!localSettings.onboardingCompleted) {
-                OnboardingScreen(
-                    currentLanguage = localSettings.language,
-                    strings = strings,
-                    onSelectLanguage = { appSettingsViewModel.setLanguage(it) },
-                    onFinishOnboarding = { appSettingsViewModel.completeOnboarding() }
-                )
-            } else if (currentUid == null) {
-                when (authLegalOverlay) {
-                    AzviRoutes.TERMS -> LegalDocumentScreen(
-                        title = "Terms of Service",
-                        bodyParagraphs = azviTermsParagraphs(),
-                        onBack = { authLegalOverlay = null }
-                    )
-                    AzviRoutes.PRIVACY -> LegalDocumentScreen(
-                        title = "Privacy Policy",
-                        bodyParagraphs = azviPrivacyParagraphs(),
-                        onBack = { authLegalOverlay = null }
-                    )
-                    else -> AuthScreen(
+            when {
+                !localSettings.settingsLoaded -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = androidx.compose.ui.Alignment.Center
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator()
+                    }
+                }
+                !localSettings.onboardingCompleted -> {
+                    OnboardingScreen(
+                        currentLanguage = localSettings.language,
                         strings = strings,
-                        onContinue = { name, mobile, city, onError, onDone ->
-                            pendingProfileHintName = name
-                            pendingProfileHintMobile = mobile
-                            pendingProfileHintCity = city
-                            appSettingsViewModel.signInAnonymously(
-                                context = context,
-                                onError = onError,
-                                onSuccess = { uid ->
-                                    currentUid = uid
-                                    onDone()
-                                }
-                            )
-                        },
-                        onOpenTerms = { authLegalOverlay = AzviRoutes.TERMS },
-                        onOpenPrivacy = { authLegalOverlay = AzviRoutes.PRIVACY }
+                        onSelectLanguage = { appSettingsViewModel.setLanguage(it) },
+                        onFinishOnboarding = { appSettingsViewModel.completeOnboarding() }
                     )
                 }
-            } else {
-                val uid = currentUid!!
-                // No email is collected at login (Name + Mobile Number + City only);
-                // anonymous Supabase users have no email, so this is always "".
-                val userEmail = ""
-                key(uid) {
-                    AuthenticatedAzviApp(
-                        uid = uid,
-                        userEmail = userEmail,
-                        sessionStore = sessionStore,
-                        initialName = pendingProfileHintName,
-                        initialMobile = pendingProfileHintMobile,
-                        initialCity = pendingProfileHintCity,
-                        appSettingsViewModel = appSettingsViewModel,
-                        onSignOut = {
-                            // Clear the Supabase session, then return to the
-                            // Name + Mobile + City login screen.
-                            appSettingsViewModel.signOut(context) { currentUid = null }
-                        },
-                        onClearPendingHints = {
-                            pendingProfileHintName = null
-                            pendingProfileHintMobile = null
-                            pendingProfileHintCity = null
+                currentUid != null -> {
+                    val uid = currentUid!!
+                    key(uid) {
+                        AuthenticatedAzviApp(
+                            uid = uid,
+                            sessionStore = sessionStore,
+                            appSettingsViewModel = appSettingsViewModel,
+                            loginNotice = loginNotice,
+                            onConsumeLoginNotice = { loginNotice = null },
+                            onIdentityUidChanged = { newUid -> currentUid = newUid },
+                            onSignOut = {
+                                // Clears session + stored identity, then
+                                // back to the Name + Mobile + City login.
+                                appSettingsViewModel.signOut(context) {
+                                    currentUid = null
+                                    useDifferentNumber = false
+                                    restoreError = null
+                                }
+                            }
+                        )
+                    }
+                }
+                localSettings.driverMobile.isBlank() || useDifferentNumber -> {
+                    when (authLegalOverlay) {
+                        AzviRoutes.TERMS -> LegalDocumentScreen(
+                            title = "Terms of Service",
+                            bodyParagraphs = azviTermsParagraphs(),
+                            onBack = { authLegalOverlay = null }
+                        )
+                        AzviRoutes.PRIVACY -> LegalDocumentScreen(
+                            title = "Privacy Policy",
+                            bodyParagraphs = azviPrivacyParagraphs(),
+                            onBack = { authLegalOverlay = null }
+                        )
+                        else -> AuthScreen(
+                            strings = strings,
+                            initialName = localSettings.driverName,
+                            initialMobile = localSettings.driverMobile,
+                            initialCity = localSettings.driverCity,
+                            onContinue = { name, mobile, city, referralCode, onError, onDone ->
+                                appSettingsViewModel.loginWithMobileIdentity(
+                                    context = context,
+                                    name = name,
+                                    mobile = mobile,
+                                    city = city,
+                                    referralCode = referralCode,
+                                    onError = onError,
+                                    onSuccess = { uid, referralMessage ->
+                                        loginNotice = referralMessage
+                                        useDifferentNumber = false
+                                        restoreError = null
+                                        currentUid = uid
+                                        onDone()
+                                    }
+                                )
+                            },
+                            onOpenTerms = { authLegalOverlay = AzviRoutes.TERMS },
+                            onOpenPrivacy = { authLegalOverlay = AzviRoutes.PRIVACY }
+                        )
+                    }
+                }
+                else -> {
+                    // Stored number present: restoring identity (or a
+                    // visible, retryable restore failure).
+                    IdentityRestoreScreen(
+                        errorMessage = restoreError,
+                        onRetry = { restoreError = null },
+                        onUseDifferentNumber = {
+                            restoreError = null
+                            useDifferentNumber = true
                         }
                     )
                 }
@@ -236,16 +292,59 @@ fun AzviRootApp() {
 }
 
 @Composable
+private fun IdentityRestoreScreen(
+    errorMessage: String?,
+    onRetry: () -> Unit,
+    onUseDifferentNumber: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = androidx.compose.ui.Alignment.Center
+    ) {
+        androidx.compose.foundation.layout.Column(
+            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+        ) {
+            if (errorMessage == null) {
+                androidx.compose.material3.CircularProgressIndicator()
+                Text(
+                    text = "Restoring your Azvi account…",
+                    modifier = Modifier.padding(top = 16.dp)
+                )
+            } else {
+                Text(
+                    text = errorMessage,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.error
+                )
+                androidx.compose.material3.Button(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .padding(top = 16.dp)
+                        .testTag("identity_restore_retry_button")
+                ) {
+                    Text("Retry")
+                }
+                androidx.compose.material3.TextButton(
+                    onClick = onUseDifferentNumber,
+                    modifier = Modifier.testTag("identity_use_different_number_button")
+                ) {
+                    Text("Use a different number")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AuthenticatedAzviApp(
     uid: String,
-    userEmail: String,
     sessionStore: SharedPreferencesSessionStore,
-    initialName: String?,
-    initialMobile: String?,
-    initialCity: String?,
     appSettingsViewModel: AppSettingsViewModel,
-    onSignOut: () -> Unit,
-    onClearPendingHints: () -> Unit
+    loginNotice: String?,
+    onConsumeLoginNotice: () -> Unit,
+    onIdentityUidChanged: (String) -> Unit,
+    onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -269,8 +368,9 @@ private fun AuthenticatedAzviApp(
                 DriverSessionViewModel(
                     repository = AzviRepository(supabaseBridge),
                     prefsRepo = AppPreferencesRepository(app.applicationContext),
-                    supabaseBridge = supabaseBridge,
-                    currentUserId = uid
+                    currentUserId = uid,
+                    initialLocationFilter = localSettings.locationFilterCache,
+                    initialLocationFilterPendingSync = localSettings.locationFilterPendingSync
                 )
             }
         }
@@ -282,6 +382,7 @@ private fun AuthenticatedAzviApp(
     val paymentsState by sessionViewModel.payments.collectAsStateWithLifecycle()
     val locationFilter by sessionViewModel.locationFilter.collectAsStateWithLifecycle()
     val statusBanner by sessionViewModel.statusBanner.collectAsStateWithLifecycle()
+    val identityError by sessionViewModel.identityError.collectAsStateWithLifecycle()
 
     val monitoringRunning by RideControlCoordinator.monitoringRunning.collectAsStateWithLifecycle()
     val helperRunning by RideControlCoordinator.helperRunning.collectAsStateWithLifecycle()
@@ -307,17 +408,17 @@ private fun AuthenticatedAzviApp(
         sessionViewModel.refreshAccount()
     }
 
-    LaunchedEffect(uid) {
-        val deviceId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
-        sessionViewModel.initializeAccountProfile(
-            email = userEmail,
-            mobile = initialMobile,
-            referredByCode = null,
-            deviceId = deviceId,
-            name = initialName.orEmpty(),
-            city = initialCity.orEmpty()
-        )
-        onClearPendingHints()
+    // Referral result from login (if a code was entered) shows once on Home.
+    LaunchedEffect(loginNotice) {
+        if (!loginNotice.isNullOrBlank()) {
+            sessionViewModel.setStatusBanner(loginNotice)
+            onConsumeLoginNotice()
+        }
+    }
+
+    DisposableEffect(sessionViewModel, onIdentityUidChanged) {
+        sessionViewModel.onIdentityUidChanged = onIdentityUidChanged
+        onDispose { sessionViewModel.onIdentityUidChanged = null }
     }
 
     // Force monitoring off if plan ends and free/bonus rides are used up
@@ -442,6 +543,8 @@ private fun AuthenticatedAzviApp(
                         permissions = permissions,
                         monitoringRunning = monitoringRunning,
                         statusBanner = statusBanner,
+                        identityError = identityError,
+                        onRetryIdentity = { sessionViewModel.reclaimIdentity() },
                         todayAcceptedCount = today.acceptedCount,
                         todayEarningsRupees = today.earningsRupees,
                         onDismissBanner = { sessionViewModel.clearBanner() },
@@ -507,7 +610,7 @@ private fun AuthenticatedAzviApp(
                     SettingsScreen(
                         strings = strings,
                         account = account,
-                        email = userEmail,
+                        email = "",
                         localSettings = localSettings,
                         monitoringRunning = monitoringRunning,
                         onOpenProfile = { navController.navigate(AzviRoutes.PROFILE) },
@@ -536,8 +639,8 @@ private fun AuthenticatedAzviApp(
                         cachedShortUserId = localSettings.cachedShortUserId,
                         isLoadingAccount = accountState is UiState.Loading,
                         onRetryConnect = {
-                            val devId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
-                            sessionViewModel.initializeAccountProfile(userEmail, null, null, devId)
+                            sessionViewModel.reclaimIdentity()
+                            sessionViewModel.refreshAccount()
                         },
                         onSelectPlan = { plan ->
                             navController.navigate("${AzviRoutes.SCANNER_PAYMENT}/${plan.id}")
@@ -624,6 +727,11 @@ private fun AuthenticatedAzviApp(
                         permissions = permissions,
                         helperRunning = helperRunning,
                         onUpdateFilter = { appSettingsViewModel.saveRideFilter(it) },
+                        onToggleLocationFilter = { enabled ->
+                            sessionViewModel.saveLocationFilter(
+                                locationFilter.copy(enabled = enabled)
+                            )
+                        },
                         onOpenLocationFilter = { navController.navigate(AzviRoutes.LOCATION_FILTER) },
                         onOpenRideTypes = {
                             navController.navigate(AzviRoutes.RULES) {

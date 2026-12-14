@@ -35,6 +35,7 @@ data class UserAccountDoc(
     val referralCode: String = "",
     val referredByCode: String? = null,
     val monitoringEnabled: Boolean = false,
+    val blocked: Boolean = false,
     val createdAt: String? = null,
     val updatedAt: String? = null
 ) {
@@ -45,7 +46,7 @@ data class UserAccountDoc(
         get() = (bonusRidesAvailable - bonusRidesUsed).coerceAtLeast(0L).toInt()
 
     val hasUsableAccess: Boolean
-        get() = planActive || freeRidesRemaining > 0 || bonusRidesRemaining > 0
+        get() = isPlanActiveNow(this) || freeRidesRemaining > 0 || bonusRidesRemaining > 0
 }
 
 @Keep
@@ -350,17 +351,24 @@ fun isoNow(): String {
 }
 
 private fun parseIsoEpochSeconds(iso: String): Long? {
+    // PostgREST timestamptz can carry 6-digit fractions and a "+00:00"
+    // offset; trim the fraction to milliseconds and use XXX (X alone
+    // drops the minutes of a "+05:30" offset on this JDK).
+    val normalised = iso.trim().replace(Regex("""\.(\d{3})\d+"""), ".$1")
     val patterns = arrayOf(
-        "yyyy-MM-dd'T'HH:mm:ss.SSSX",
-        "yyyy-MM-dd'T'HH:mm:ssX",
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
         "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-        "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd"
     )
     for (pattern in patterns) {
         val parsed = runCatching {
             val format = SimpleDateFormat(pattern, Locale.US)
-            format.timeZone = java.util.TimeZone.getTimeZone("UTC")
-            format.parse(iso)
+            if (pattern.endsWith("'Z'") || pattern == "yyyy-MM-dd") {
+                format.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }
+            format.parse(normalised)
         }.getOrNull()
         if (parsed != null) return parsed.time / 1000
     }
@@ -374,19 +382,109 @@ fun isPlanActiveNow(account: UserAccountDoc, nowEpochSeconds: Long = System.curr
     return parseIsoEpochSeconds(expiresAt)?.let { it > nowEpochSeconds } ?: true
 }
 
-fun userAccountFromRow(row: Map<String, Any?>): UserAccountDoc {
+// ---------------------------------------------------------------------------
+// Plan mapping (v5). Live rows carry plan state in several columns from
+// two generations of the system:
+//   * new: plan_tier 'NORMAL_DAY'..'PREMIUM_MONTH' / 'FREE',
+//     plan_active, plan_expires_at
+//   * old: plan_tier 'normal' / 'premium' (lowercase, no duration),
+//     premium bool, premium_until, plan, plan_expiry
+// userAccountFromRow normalises all of that into one canonical tier id
+// (generic 'NORMAL'/'PREMIUM' when the duration is not stored) plus a
+// single effective expiry, so the UI and the 30/day-vs-unlimited rule
+// read the same truth everywhere.
+// ---------------------------------------------------------------------------
+
+private fun normalizePlanToken(raw: String): String =
+    raw.trim().uppercase(Locale.US).replace('-', '_').replace(' ', '_')
+
+/** Specific purchasable tier named by a token, e.g. 'premium_month', 'premium1day'. */
+private fun specificPlanTierId(token: String): String? {
+    if (token.isBlank()) return null
+    val compact = token.replace("_", "")
+    val family = when {
+        compact.contains("PREMIUM") -> "PREMIUM"
+        compact.contains("NORMAL") -> "NORMAL"
+        else -> return null
+    }
+    val duration = when {
+        compact.contains("MONTH") || compact.contains("30DAY") -> "MONTH"
+        compact.contains("WEEK") || compact.contains("7DAY") -> "WEEK"
+        compact.contains("DAY") || compact.contains("1DAY") -> "DAY"
+        else -> return null
+    }
+    return "${family}_$duration"
+}
+
+fun userAccountFromRow(
+    row: Map<String, Any?>,
+    nowEpochSeconds: Long = System.currentTimeMillis() / 1000
+): UserAccountDoc {
     val id = asString(row["id"])
+
+    val tierToken = normalizePlanToken(asString(row["plan_tier"]))
+    val planToken = normalizePlanToken(asString(row["plan"]))
+    val premiumBool = asBool(row["premium"])
+    val planActiveFlag = asBool(row["plan_active"])
+
+    // Effective expiry: the latest parseable expiry among the columns
+    // that carry one, so a stale past value in one column cannot hide a
+    // live plan recorded in another (and vice versa).
+    val expiryCandidates = listOf(
+        asNullableString(row["premium_until"]),
+        asNullableString(row["plan_expires_at"]),
+        asNullableString(row["plan_expiry"])
+    ).mapNotNull { it?.takeIf { v -> v.isNotBlank() } }
+    val effectiveExpiry = expiryCandidates
+        .mapNotNull { candidate -> parseIsoEpochSeconds(candidate)?.let { candidate to it } }
+        .maxByOrNull { it.second }
+        ?.first
+        ?: expiryCandidates.firstOrNull()
+    val expiryEpoch = effectiveExpiry?.let { parseIsoEpochSeconds(it) }
+    val expiryInFuture = expiryEpoch != null && expiryEpoch > nowEpochSeconds
+    val expiryInPast = expiryEpoch != null && expiryEpoch <= nowEpochSeconds
+
+    val specificTier = specificPlanTierId(tierToken) ?: specificPlanTierId(planToken)
+    val family = when {
+        specificTier != null -> specificTier.substringBefore('_')
+        tierToken.contains("PREMIUM") || planToken.contains("PREMIUM") || premiumBool -> "PREMIUM"
+        tierToken.contains("NORMAL") || planToken.contains("NORMAL") -> "NORMAL"
+        else -> "FREE"
+    }
+
+    // Active when: not past expiry, and any live signal says so —
+    // plan_active flag, premium bool, or a future expiry on a paid
+    // family (legacy rows may set only premium/premium_until, or only
+    // plan_tier 'normal' + plan_expiry, without plan_active).
+    val planActive = !expiryInPast && family != "FREE" &&
+        (planActiveFlag || premiumBool || expiryInFuture)
+    // A paid-but-unlabelled active row (plan_active with FREE/blank tier)
+    // is treated as Normal: the 30/day cap is the safe reading, never
+    // accidental unlimited.
+    val effectiveFamily = if (family == "FREE" && planActiveFlag && !expiryInPast) {
+        "NORMAL"
+    } else {
+        family
+    }
+    val effectiveActive = planActive || (effectiveFamily == "NORMAL" && family == "FREE" &&
+        planActiveFlag && !expiryInPast)
+    val planTier = when {
+        specificTier != null && specificTier.startsWith(effectiveFamily) -> specificTier
+        else -> effectiveFamily
+    }
+
     return UserAccountDoc(
         id = id,
         userId = asString(row["user_id"]).ifBlank { id },
         shortId = asString(row["short_id"]),
         email = asString(row["email"]),
-        mobile = asNullableString(row["mobile"]),
+        mobile = asNullableString(row["mobile"])?.takeIf { it.isNotBlank() }
+            ?: asNullableString(row["phone"])?.takeIf { it.isNotBlank() },
         name = asString(row["name"]),
         city = asString(row["city"]),
-        planTier = asString(row["plan_tier"]).ifBlank { "FREE" },
-        planActive = asBool(row["plan_active"]),
-        planExpiresAt = asNullableString(row["plan_expires_at"]),
+        planTier = planTier,
+        planActive = effectiveActive,
+        planExpiresAt = effectiveExpiry,
         freeRidesUsed = asLong(row["free_rides_used"]),
         bonusRidesAvailable = asLong(row["bonus_rides_available"]),
         bonusRidesUsed = asLong(row["bonus_rides_used"]),
@@ -395,55 +493,154 @@ fun userAccountFromRow(row: Map<String, Any?>): UserAccountDoc {
         referralCode = asString(row["ref_code"]).ifBlank { asString(row["referral_code"]) },
         referredByCode = asNullableString(row["referred_by_code"]),
         monitoringEnabled = asBool(row["monitoring_enabled"]),
+        blocked = asBool(row["blocked"]),
         createdAt = asNullableString(row["created_at"]),
         updatedAt = asNullableString(row["updated_at"])
     )
 }
 
-fun userUpsertPayload(
-    uid: String,
-    shortId: String,
-    name: String,
-    mobile: String?,
-    city: String,
-    email: String,
-    referredByCode: String?
-): Map<String, Any?> {
-    // ONLY the profile columns role `authenticated` may insert (column
-    // grants in supabase-156.sql). Plan / counter / timestamp columns are
-    // deliberately NOT sent: DB defaults fill them (plan_tier 'FREE',
-    // counters 0, created_at/updated_at now()) and the users_guard trigger
-    // (supabase-157-users-guard.sql) forces safe values server-side.
-    // Sending them caused the 13 Dec 42501 "permission denied for table
-    // users" profile-save failure.
-    val payload = mutableMapOf<String, Any?>(
-        "id" to uid,
-        "short_id" to shortId,
-        "ref_code" to shortId,
-        "name" to name.trim().take(160),
-        "city" to city.trim().take(100),
-        "monitoring_enabled" to false
-    )
-    if (!mobile.isNullOrBlank()) payload["mobile"] = mobile.trim().take(20)
-    if (email.isNotBlank()) payload["email"] = email.take(160)
-    if (!referredByCode.isNullOrBlank()) payload["referred_by_code"] = referredByCode.trim().uppercase(Locale.US)
-    return payload
+// ---------------------------------------------------------------------------
+// Number-based permanent identity (v5): claim_mobile_identity is the ONLY
+// profile write path at login. The server find-or-creates the canonical
+// public.users row for the normalised 10-digit mobile, migrates
+// plan/counters/child rows from any old auth uids to the current session
+// uid, and stores name/mobile/city. Same number -> same data, reinstall
+// included. Contract (supabase-158, applied server-side):
+//   POST /rest/v1/rpc/claim_mobile_identity {p_mobile, p_name, p_city}
+//   -> canonical users row (all columns) plus
+//      "_identity": {created, sources_merged, rides_moved, payments_moved}
+//   -> or {ok:false, reason:'invalid_mobile'}
+//      or {ok:false, reason:'session_bound_to_other_number'}
+// ---------------------------------------------------------------------------
+
+/** Normalises an Indian mobile to 10 digits, or null when it cannot be one. */
+fun normalizeIndianMobile(raw: String?): String? {
+    val digits = raw.orEmpty().filter { it.isDigit() }
+    val ten = when {
+        digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
+        digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
+        digits.length == 10 -> digits
+        else -> return null
+    }
+    return ten.takeIf { it.length == 10 }
 }
 
-fun userPatchPayload(
-    name: String?,
-    mobile: String?,
-    city: String?,
-    email: String?,
-    referredByCode: String?
-): Map<String, Any?> {
-    val payload = mutableMapOf<String, Any?>("updated_at" to isoNow())
-    if (!name.isNullOrBlank()) payload["name"] = name.trim().take(160)
-    if (!mobile.isNullOrBlank()) payload["mobile"] = mobile.trim().take(20)
-    if (!city.isNullOrBlank()) payload["city"] = city.trim().take(100)
-    if (!email.isNullOrBlank()) payload["email"] = email.take(160)
-    if (!referredByCode.isNullOrBlank()) payload["referred_by_code"] = referredByCode.trim().uppercase(Locale.US)
-    return payload
+fun claimMobileIdentityPayload(mobile: String, name: String, city: String): Map<String, Any?> =
+    mapOf(
+        "p_mobile" to (normalizeIndianMobile(mobile) ?: mobile.trim()),
+        "p_name" to name.trim().take(160),
+        "p_city" to city.trim().take(100)
+    )
+
+data class ClaimIdentityInfo(
+    val created: Boolean = false,
+    val sourcesMerged: Int = 0,
+    val ridesMoved: Int = 0,
+    val paymentsMoved: Int = 0
+)
+
+sealed interface ClaimParseResult {
+    data class Success(
+        val account: UserAccountDoc,
+        val identity: ClaimIdentityInfo
+    ) : ClaimParseResult
+
+    /** Server said {ok:false, reason:...} — reason is machine-readable. */
+    data class Failure(val reason: String) : ClaimParseResult
+
+    /** Response did not match the contract at all. */
+    data class Malformed(val message: String) : ClaimParseResult
+}
+
+fun parseClaimMobileIdentityResponse(
+    json: Any?,
+    nowEpochSeconds: Long = System.currentTimeMillis() / 1000
+): ClaimParseResult {
+    @Suppress("UNCHECKED_CAST")
+    val root = json as? Map<String, Any?>
+        ?: return ClaimParseResult.Malformed("Claim response was not a JSON object.")
+    if (root.containsKey("ok") && !asBool(root["ok"])) {
+        val reason = asString(root["reason"]).ifBlank { "unknown" }
+        return ClaimParseResult.Failure(reason)
+    }
+    if (asString(root["id"]).isBlank()) {
+        return ClaimParseResult.Malformed("Claim response had no user id.")
+    }
+    @Suppress("UNCHECKED_CAST")
+    val identityMap = root["_identity"] as? Map<String, Any?> ?: emptyMap()
+    val identity = ClaimIdentityInfo(
+        created = asBool(identityMap["created"]),
+        sourcesMerged = asLong(identityMap["sources_merged"]).toInt(),
+        ridesMoved = asLong(identityMap["rides_moved"]).toInt(),
+        paymentsMoved = asLong(identityMap["payments_moved"]).toInt()
+    )
+    return ClaimParseResult.Success(
+        account = userAccountFromRow(root, nowEpochSeconds),
+        identity = identity
+    )
+}
+
+/** Driver-facing message for a claim failure reason. */
+fun claimFailureMessage(reason: String): String = when (reason) {
+    "invalid_mobile" ->
+        "Please enter a valid 10-digit mobile number. Your number is your Azvi identity — " +
+            "the same number always restores your plan and history."
+    "session_bound_to_other_number" ->
+        "This session belongs to another number. Please try again — Azvi will start a fresh session for your number."
+    else -> "Could not save your profile ($reason). Check internet and try again."
+}
+
+// ---------------------------------------------------------------------------
+// Referral apply (v5): apply_referral takes exactly {p_code}; the server
+// resolves the caller from auth.uid(). No direct referrals insert fallback.
+// ---------------------------------------------------------------------------
+
+fun applyReferralPayload(code: String): Map<String, Any?> =
+    mapOf("p_code" to code.trim().uppercase(Locale.US))
+
+data class ReferralApplyResult(
+    val ok: Boolean,
+    val reason: String? = null,
+    val message: String? = null
+) {
+    /** Message safe to show the driver. */
+    val userMessage: String
+        get() = when {
+            ok -> message?.takeIf { it.isNotBlank() }
+                ?: "Referral code applied! 3 bonus rides will be credited once verified."
+            !message.isNullOrBlank() -> message
+            reason == "invalid_code" || reason == "code_not_found" || reason == "not_found" ->
+                "That referral code was not found. Please check the code and try again."
+            reason == "own_code" || reason == "self_referral" ->
+                "You cannot apply your own referral code."
+            reason == "already_applied" || reason == "already_referred" ->
+                "A referral code is already applied on your account."
+            !reason.isNullOrBlank() -> "Could not apply referral code ($reason)."
+            else -> "Could not apply referral code. Please try again."
+        }
+}
+
+fun parseApplyReferralResponse(json: Any?): ReferralApplyResult = when (json) {
+    is Boolean -> ReferralApplyResult(ok = json)
+    is Map<*, *> -> {
+        @Suppress("UNCHECKED_CAST")
+        val root = json as Map<String, Any?>
+        val ok = when {
+            root.containsKey("ok") -> asBool(root["ok"])
+            root.containsKey("success") -> asBool(root["success"])
+            asString(root["status"]).isNotBlank() ->
+                asString(root["status"]).uppercase(Locale.US) in
+                    setOf("OK", "SUCCESS", "APPLIED", "PENDING", "VERIFIED")
+            else -> false
+        }
+        ReferralApplyResult(
+            ok = ok,
+            reason = asString(root["reason"]).ifBlank { asString(root["error"]) }
+                .takeIf { it.isNotBlank() },
+            message = asString(root["message"]).takeIf { it.isNotBlank() }
+        )
+    }
+    else -> ReferralApplyResult(ok = false, reason = "unreadable_response")
 }
 
 fun rideFromRow(row: Map<String, Any?>): AcceptedRideDoc {
@@ -503,17 +700,6 @@ fun referralFromRow(row: Map<String, Any?>): ReferralRecordDoc = ReferralRecordD
     updatedAt = asNullableString(row["updated_at"])
 )
 
-/** Refer & Earn: 3 free rides per friend, both sides. Status stays PENDING until verified. */
-fun referralInsertPayload(uid: String, friendCode: String, label: String): Map<String, Any?> = mapOf(
-    "referred_user" to uid,
-    "code" to friendCode.trim().uppercase(Locale.US),
-    "friend_label" to label.take(60),
-    "bonus_rides" to 3,
-    "status" to "PENDING",
-    "created_at" to isoNow(),
-    "updated_at" to isoNow()
-)
-
 fun locationFilterFromRow(row: Map<String, Any?>): LocationFilterConfig {
     @Suppress("UNCHECKED_CAST")
     val customAreas = (row["custom_areas"] as? List<*>)
@@ -534,6 +720,37 @@ fun locationFilterFromRow(row: Map<String, Any?>): LocationFilterConfig {
         towardsDirection = asString(row["towards_direction"]),
         towardsMaxKm = asDouble(row["towards_max_km"])
     )
+}
+
+/**
+ * On-device cache of the location filter (v5): the config syncs to
+ * Supabase, and this JSON copy in DataStore is the offline / cold-start
+ * fallback so enforcement never silently drops to "disabled" while the
+ * first fetch is in flight or failing.
+ */
+fun locationFilterToCacheJson(config: LocationFilterConfig): String =
+    JsonLite.encode(
+        mapOf(
+            "enabled" to config.enabled,
+            "city" to config.city,
+            "preferred_areas" to config.preferredAreas,
+            "blocked_areas" to config.blockedAreas,
+            "custom_areas" to config.customAreas.map {
+                mapOf(
+                    "name" to it.name,
+                    "point_label" to it.pointLabel,
+                    "radius_km" to it.radiusKm
+                )
+            },
+            "towards_direction" to config.towardsDirection,
+            "towards_max_km" to config.towardsMaxKm
+        )
+    )
+
+fun locationFilterFromCacheJson(json: String?): LocationFilterConfig? {
+    if (json.isNullOrBlank()) return null
+    val row = runCatching { JsonLite.parseObject(json) }.getOrNull() ?: return null
+    return locationFilterFromRow(row)
 }
 
 fun locationFilterPayload(uid: String, config: LocationFilterConfig): Map<String, Any?> = mapOf(
